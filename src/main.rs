@@ -13,6 +13,7 @@
 mod appearance;
 mod autostart;
 mod backend;
+mod finish_watch;
 mod gui;
 mod icon;
 mod plot;

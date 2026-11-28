@@ -16,6 +16,7 @@ use crate::tray::{self, TrayAction, TrayRule};
 
 use crate::backend::rules;
 use crate::backend::synthetic::{is_shapable, is_system};
+use crate::finish_watch::{self, FinishWatch, PowerAction, Transfer};
 use crate::settings::{self, Settings, SortColumn, View};
 use crate::types::{Command, ProcessStats, Rule, Snapshot};
 use crate::units::{GB, KB, MB, humanize_bytes, humanize_rate, settle};
@@ -291,6 +292,22 @@ struct LimitModal {
     error: Option<String>,
 }
 
+/// State for the "When transfer finishes" window.
+struct FinishModal {
+    exe_path: String,
+    name: String,
+    action: PowerAction,
+    transfer: Transfer,
+    /// Rate below which the transfer counts as finished, as typed.
+    threshold: String,
+    unit: RateUnit,
+    /// Minutes the rate must stay below the threshold.
+    quiet_mins: u32,
+    /// Shutdown only: close apps that would hold the shutdown up.
+    force: bool,
+    error: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // The app
 // ---------------------------------------------------------------------------
@@ -310,6 +327,12 @@ pub struct ThrottleApp {
     focus_filter: bool,
 
     limit_modal: Option<LimitModal>,
+    finish_modal: Option<FinishModal>,
+    /// The running "When transfer finishes" watch. Never persisted: it is a
+    /// one shot for this run, so it cannot fire by surprise on a later one.
+    finish_watch: Option<FinishWatch>,
+    /// Why the power action failed; shown in the banner until dismissed.
+    finish_error: Option<String>,
     about_open: bool,
     shutdown_sent: bool,
 
@@ -395,6 +418,9 @@ impl ThrottleApp {
             filter: String::new(),
             focus_filter: false,
             limit_modal: None,
+            finish_modal: None,
+            finish_watch: None,
+            finish_error: None,
             about_open: false,
             shutdown_sent: false,
             settings,
@@ -1638,6 +1664,7 @@ impl ThrottleApp {
 
     fn row_context_menu(&mut self, resp: &egui::Response, key: &str, name: &str) {
         resp.context_menu(|ui| {
+            ui.spacing_mut().button_padding.x += 6.0;
             // The "Unknown" row is not a process but the traffic we failed to
             // attribute, so it gets no rule actions.
             if !is_shapable(key) {
@@ -1684,6 +1711,24 @@ impl ThrottleApp {
                 ui.close();
             }
             ui.separator();
+            if self
+                .finish_watch
+                .as_ref()
+                .is_some_and(|w| w.exe_path == key)
+            {
+                if ui.button("Edit power action\u{2026}").clicked() {
+                    self.open_finish_modal(key, name);
+                    ui.close();
+                }
+                if ui.button("Cancel power action").clicked() {
+                    self.finish_watch = None;
+                    ui.close();
+                }
+            } else if ui.button("When transfer finishes\u{2026}").clicked() {
+                self.open_finish_modal(key, name);
+                ui.close();
+            }
+            ui.separator();
             if let Some(rule) = self.last_snapshot.rules.get(key) {
                 let (label, disable) = if rule.disabled {
                     ("Enable rule", false)
@@ -1700,6 +1745,291 @@ impl ThrottleApp {
                 ui.close();
             }
         });
+    }
+
+    /// Open the dialog for `key`, filled in from the watch already running
+    /// on that process if there is one.
+    fn open_finish_modal(&mut self, key: &str, name: &str) {
+        let mut modal = FinishModal {
+            exe_path: key.to_string(),
+            name: name.to_string(),
+            action: PowerAction::Shutdown,
+            transfer: Transfer::Download,
+            threshold: "100".to_string(),
+            unit: RateUnit::KBps,
+            quiet_mins: 5,
+            force: false,
+            error: None,
+        };
+        if let Some(watch) = self.finish_watch.as_ref().filter(|w| w.exe_path == key) {
+            let config = &watch.config;
+            let (value, unit) = RateUnit::decompose(config.threshold);
+            let value = format!("{value:.2}");
+            modal.threshold = value
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string();
+            modal.unit = unit;
+            modal.action = config.action;
+            modal.transfer = config.transfer;
+            modal.quiet_mins = (config.quiet.as_secs() / 60) as u32;
+            modal.force = config.force;
+        }
+        self.finish_modal = Some(modal);
+    }
+
+    /// The "When transfer finishes" window: pick the action and what counts
+    /// as finished, then start the watch.
+    fn draw_finish_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut modal) = self.finish_modal.take() else {
+            return;
+        };
+
+        let mut open = true;
+        let mut start = false;
+        let mut cancel = false;
+
+        egui::Window::new("When transfer finishes")
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Process: {}", modal.name));
+                    pill(ui, "Experimental").on_hover_text(
+                        "New and lightly tested. A long connection outage can look like a \
+                         finished transfer.",
+                    );
+                });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Action");
+                    egui::ComboBox::from_id_salt("finish-action")
+                        .selected_text(modal.action.label())
+                        .show_ui(ui, |ui| {
+                            steady_rows(ui);
+                            for a in PowerAction::ALL {
+                                ui.selectable_value(&mut modal.action, a, a.label());
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Watch");
+                    egui::ComboBox::from_id_salt("finish-transfer")
+                        .selected_text(modal.transfer.label())
+                        .show_ui(ui, |ui| {
+                            steady_rows(ui);
+                            for t in Transfer::ALL {
+                                ui.selectable_value(&mut modal.transfer, t, t.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "Upload never goes quiet for a client that keeps seeding, so the \
+                             action would never run.",
+                        );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Finished when it stays below");
+                    let spacing = ui.spacing();
+                    let button_height = spacing.interact_size.y.max(
+                        ui.text_style_height(&egui::TextStyle::Button)
+                            + 2.0 * spacing.button_padding.y,
+                    );
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut modal.threshold)
+                            .desired_width(60.0)
+                            .min_size(egui::vec2(0.0, button_height))
+                            .vertical_align(egui::Align::Center),
+                    );
+                    if resp.changed() {
+                        modal.threshold = numeric_input(&modal.threshold);
+                    }
+                    egui::ComboBox::from_id_salt("finish-unit")
+                        .selected_text(modal.unit.label())
+                        .show_ui(ui, |ui| {
+                            steady_rows(ui);
+                            for u in RateUnit::ALL {
+                                ui.selectable_value(&mut modal.unit, u, u.label());
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    ui.label("for");
+                    ui.add(egui::DragValue::new(&mut modal.quiet_mins).range(1..=240));
+                    ui.label(if modal.quiet_mins == 1 {
+                        "minute"
+                    } else {
+                        "minutes"
+                    });
+                });
+                if modal.action == PowerAction::Shutdown {
+                    ui.checkbox(&mut modal.force, "Force apps to close")
+                        .on_hover_text(
+                            "Without this, an app with unsaved work can hold the shutdown up. \
+                             With it, that work is lost.",
+                        );
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Watching starts once the process has stayed above that rate for \
+                         {} seconds. The bar at the top shows the time left and a Cancel \
+                         button, and Throttle comes back on screen near the end.",
+                        finish_watch::ARM_SAMPLES
+                    ))
+                    .weak()
+                    .small(),
+                );
+                if let Some(other) = self
+                    .finish_watch
+                    .as_ref()
+                    .filter(|w| w.exe_path != modal.exe_path)
+                {
+                    ui.label(
+                        egui::RichText::new(format!("Replaces the watch on {}.", other.name))
+                            .weak()
+                            .small(),
+                    );
+                }
+                if let Some(err) = &modal.error {
+                    ui.colored_label(self.accents.block, err);
+                }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let editing = self
+                        .finish_watch
+                        .as_ref()
+                        .is_some_and(|w| w.exe_path == modal.exe_path);
+                    if ui
+                        .button(if editing { "Update" } else { "Start" })
+                        .clicked()
+                    {
+                        start = true;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if cancel || !open {
+            return; // modal dropped
+        }
+
+        if start {
+            let typed = modal.threshold.trim().replace(',', ".");
+            let threshold = typed
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|v| (v * modal.unit.multiplier()) as u64)
+                // Zero would make every sample count as downloading.
+                .filter(|&bps| bps > 0);
+            let Some(threshold) = threshold else {
+                modal.error = Some("Enter a rate above zero, e.g. 100".to_string());
+                self.finish_modal = Some(modal);
+                return;
+            };
+            self.finish_error = None;
+            let config = finish_watch::Config {
+                transfer: modal.transfer,
+                threshold,
+                quiet: Duration::from_secs(u64::from(modal.quiet_mins) * 60),
+                action: modal.action,
+                force: modal.force,
+            };
+            match &mut self.finish_watch {
+                Some(watch) if watch.exe_path == modal.exe_path => watch.reconfigure(config),
+                _ => {
+                    self.finish_watch = Some(FinishWatch::new(modal.exe_path, modal.name, config));
+                }
+            }
+            return; // done, modal closes
+        }
+
+        self.finish_modal = Some(modal);
+    }
+
+    /// A banner while a "When transfer finishes" watch runs (or its action
+    /// failed): what it waits for, where it is, and a way to cancel it.
+    fn draw_finish_banner(&mut self, ui: &mut egui::Ui) {
+        if self.finish_watch.is_none() && self.finish_error.is_none() {
+            return;
+        }
+        let now = Instant::now();
+        let mut cancel = false;
+        let mut dismiss = false;
+        let mut edit = false;
+        egui::Panel::top("finish_banner").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if let Some(e) = &self.finish_error {
+                    ui.label(
+                        egui::RichText::new(format!("Power action failed: {e}"))
+                            .color(self.accents.block),
+                    );
+                    dismiss = ui.button("Dismiss").clicked();
+                    return;
+                }
+                let Some(watch) = &self.finish_watch else {
+                    return;
+                };
+                let text = egui::RichText::new(format!(
+                    "{} when {} finishes {}: {}",
+                    watch.config.action.label(),
+                    watch.name,
+                    watch.config.transfer.gerund(),
+                    watch.status(now)
+                ))
+                .strong();
+                let counting = watch.countdown_left(now).is_some();
+                ui.label(if counting {
+                    text.color(self.accents.block)
+                } else {
+                    text
+                });
+                ui.weak(format!(
+                    "(below {} for {} min)",
+                    humanize_rate(watch.config.threshold),
+                    watch.config.quiet.as_secs() / 60
+                ));
+                edit = ui.button("Edit").clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if edit && let Some(watch) = &self.finish_watch {
+            let (key, name) = (watch.exe_path.clone(), watch.name.clone());
+            self.open_finish_modal(&key, &name);
+        }
+        if dismiss {
+            self.finish_error = None;
+        }
+        if cancel {
+            self.finish_watch = None;
+        }
+    }
+
+    /// The countdown ran out: run the action. A shutdown also quits Throttle
+    /// the normal way, so the rules are saved; after sleep or hibernate the
+    /// app simply carries on with the watch gone.
+    fn fire_finish_watch(&mut self, ctx: &egui::Context) {
+        let Some(watch) = self.finish_watch.take() else {
+            return;
+        };
+        match finish_watch::run(watch.config.action, watch.config.force) {
+            Ok(()) => {
+                if watch.config.action == PowerAction::Shutdown {
+                    self.send_shutdown();
+                    self.exit(ctx);
+                }
+            }
+            Err(e) => {
+                tracing::error!("power action failed: {e}");
+                self.finish_error = Some(e);
+                self.show_window(ctx);
+            }
+        }
     }
 
     fn draw_limit_modal(&mut self, ctx: &egui::Context) {
@@ -1752,6 +2082,7 @@ impl ThrottleApp {
                     egui::ComboBox::from_id_salt("rate-unit")
                         .selected_text(modal.unit.label())
                         .show_ui(ui, |ui| {
+                            steady_rows(ui);
                             for u in RateUnit::ALL {
                                 ui.selectable_value(&mut modal.unit, u, u.label());
                             }
@@ -1816,7 +2147,18 @@ impl eframe::App for ThrottleApp {
         let incoming: Vec<Snapshot> = self.snapshot_rx.try_iter().collect();
         let keep = self.settings.view.history_secs.max(1);
         let mut fresh = false;
+        let now = Instant::now();
+        let mut countdown_started = false;
         for snap in incoming {
+            // A process missing from the snapshot has exited: that is quiet.
+            if let Some(watch) = &mut self.finish_watch {
+                let rate = snap
+                    .processes
+                    .get(&watch.exe_path)
+                    .map_or(0, |p| watch.config.transfer.rate(p.down_rate, p.up_rate));
+                countdown_started |=
+                    watch.sample(rate, now) == finish_watch::Event::CountdownStarted;
+            }
             self.total_down_hist.push(snap.total_down_rate as f64);
             self.total_up_hist.push(snap.total_up_rate as f64);
             trim_front(&mut self.total_down_hist, keep);
@@ -1826,6 +2168,21 @@ impl eframe::App for ThrottleApp {
         }
         if fresh {
             self.refresh_tray(ctx);
+        }
+
+        // The watch runs here, not in `ui`, because the window is usually
+        // hidden to the tray by the time an overnight transfer finishes.
+        // Near the end it comes back so the Cancel button can be reached.
+        if countdown_started {
+            self.start_hidden = None;
+            self.show_window(ctx);
+        }
+        if self
+            .finish_watch
+            .as_ref()
+            .is_some_and(|w| w.tick(now) == finish_watch::Event::Fire)
+        {
+            self.fire_finish_watch(ctx);
         }
 
         // The window exists by the first frame; only a non default level is
@@ -1933,10 +2290,12 @@ impl eframe::App for ThrottleApp {
 
         self.draw_menu_bar(ui);
         self.draw_update_banner(ui);
+        self.draw_finish_banner(ui);
         self.draw_top_panel(ui, &snap);
         self.draw_detail_panel(ui, &snap);
         self.draw_table(ui, &snap);
         self.draw_limit_modal(&ctx);
+        self.draw_finish_modal(&ctx);
         self.draw_about(&ctx);
         self.draw_customise_window(&ctx);
         self.draw_import_error(&ctx);
@@ -1997,6 +2356,37 @@ fn draw_swatch(ui: &mut egui::Ui, palette: &theme::Palette) {
     for (i, colour) in accents.into_iter().enumerate() {
         let centre = egui::pos2(rect.left() + 3.5 * (i + 1) as f32, rect.center().y);
         painter.circle_filled(centre, 1.5, colour);
+    }
+}
+
+/// A small rounded tag in the theme's warning colour, for marking a
+/// feature as experimental.
+fn pill(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let colour = ui.visuals().warn_fg_color;
+    egui::Frame::new()
+        .fill(colour.gamma_multiply(0.15))
+        .stroke(egui::Stroke::new(1.0, colour))
+        .corner_radius(255)
+        .inner_margin(egui::Margin::symmetric(8, 1))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).small().color(colour)).selectable(false),
+            );
+        })
+        .response
+}
+
+/// Dropdown rows are unframed until hovered, and a hovered frame is larger
+/// by its stroke. Dropping the stroke, as menus do, keeps the rows still.
+fn steady_rows(ui: &mut egui::Ui) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.bg_stroke = egui::Stroke::NONE;
     }
 }
 

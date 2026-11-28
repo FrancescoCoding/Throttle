@@ -37,6 +37,9 @@ https://github.com/user-attachments/assets/9413bec4-a48a-41c2-9e75-7e6207d80d4f
 - Right-click any process to set a download limit, set an upload limit, block,
   unblock, or remove its rule.
 - Rate editor uses a number field plus a unit dropdown (B/s, KB/s, MB/s, GB/s).
+- Experimental: right-click a process and pick "When transfer finishes..." to
+  shut down, sleep or hibernate the PC once its download, upload or both have
+  gone quiet, with a countdown to cancel.
 - System tray icon, with optional minimise to tray, close to tray, start
   minimised, and launch at Windows startup (Settings menu). Startup uses a
   Task Scheduler logon task, since Windows skips Run-key entries that need
