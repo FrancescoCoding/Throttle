@@ -11,10 +11,11 @@
 //! 2. `Active`: armed. The first sample below the threshold starts the
 //!    quiet clock.
 //! 3. `Quiet`: the rate has stayed below the threshold. Any sample at or
-//!    above it goes back to `Active`; staying quiet for the configured
-//!    time starts the countdown.
-//! 4. `Countdown`: the last chance to cancel. Traffic picking up again also
-//!    cancels it. When it runs out the watch reports [`Event::Fire`].
+//!    above it goes back to `Active`.
+//! 4. `Countdown`: the end of the quiet time (see [`Config::countdown`]),
+//!    when the app window comes back so the watch can still be cancelled.
+//!    Traffic picking up again also cancels it.
+//!    When the configured time is up the watch reports [`Event::Fire`].
 //!
 //! The watch is never persisted: it is a one shot for this run of the app.
 
@@ -24,7 +25,7 @@ use std::time::{Duration, Instant};
 /// Samples in a row at or above the threshold before the watch is armed.
 pub const ARM_SAMPLES: u32 = 10;
 
-/// How long the cancel window stays up before the action runs.
+/// How long before the action the app window comes back on screen.
 pub const COUNTDOWN: Duration = Duration::from_secs(60);
 
 /// Keep `shutdown.exe` from flashing a console window.
@@ -103,7 +104,7 @@ impl PowerAction {
         }
     }
 
-    /// Progressive form for the countdown: "Shutting down".
+    /// Progressive form for the banner: "Shutting down".
     pub fn progressive(self) -> &'static str {
         match self {
             PowerAction::Shutdown => "Shutting down",
@@ -119,11 +120,20 @@ pub struct Config {
     pub transfer: Transfer,
     /// Rates below this, in bytes per second, count as quiet.
     pub threshold: u64,
-    /// How long the rate must stay quiet before the countdown starts.
+    /// How long the rate must stay quiet before the action runs. The
+    /// countdown is the end of this time, not added to it.
     pub quiet: Duration,
     pub action: PowerAction,
     /// Shutdown only: close apps that would otherwise hold the shutdown up.
     pub force: bool,
+}
+
+impl Config {
+    /// Length of the countdown: [`COUNTDOWN`], or half the quiet time
+    /// when that is shorter, so a short quiet time is not all countdown.
+    pub fn countdown(&self) -> Duration {
+        COUNTDOWN.min(self.quiet / 2)
+    }
 }
 
 /// Where the watch is. See the module docs for the transitions.
@@ -137,8 +147,9 @@ pub enum Phase {
     Quiet {
         since: Instant,
     },
+    /// Still counted from when the rate went quiet.
     Countdown {
-        until: Instant,
+        since: Instant,
     },
 }
 
@@ -173,6 +184,18 @@ impl FinishWatch {
         }
     }
 
+    /// Apply new choices from the dialog to a running watch. Progress is
+    /// kept unless a different direction is now watched; a countdown is
+    /// judged again on the next sample, since the quiet time may have grown.
+    pub fn reconfigure(&mut self, config: Config) {
+        if config.transfer != self.config.transfer {
+            self.phase = Phase::Waiting { seen: 0 };
+        } else if let Phase::Countdown { since } = self.phase {
+            self.phase = Phase::Quiet { since };
+        }
+        self.config = config;
+    }
+
     /// Feed the rate from one snapshot (see [`Transfer::rate`]). A process
     /// missing from the snapshot (it exited, as launchers often do when
     /// done) counts as zero.
@@ -196,10 +219,8 @@ impl FinishWatch {
             Phase::Quiet { since } => {
                 if busy {
                     self.phase = Phase::Active;
-                } else if now.duration_since(since) >= self.config.quiet {
-                    self.phase = Phase::Countdown {
-                        until: now + COUNTDOWN,
-                    };
+                } else if now.duration_since(since) + self.config.countdown() >= self.config.quiet {
+                    self.phase = Phase::Countdown { since };
                     return Event::CountdownStarted;
                 }
             }
@@ -216,7 +237,7 @@ impl FinishWatch {
     /// deadline must not wait for the next snapshot.
     pub fn tick(&self, now: Instant) -> Event {
         match self.phase {
-            Phase::Countdown { until } if now >= until => Event::Fire,
+            Phase::Countdown { since } if now >= since + self.config.quiet => Event::Fire,
             _ => Event::None,
         }
     }
@@ -224,7 +245,8 @@ impl FinishWatch {
     /// Seconds left on the countdown, or `None` outside it.
     pub fn countdown_left(&self, now: Instant) -> Option<u64> {
         match self.phase {
-            Phase::Countdown { until } => {
+            Phase::Countdown { since } => {
+                let until = since + self.config.quiet;
                 Some(until.saturating_duration_since(now).as_secs_f64().ceil() as u64)
             }
             _ => None,
@@ -238,14 +260,12 @@ impl FinishWatch {
                 format!("waiting for the {} to start", self.config.transfer.noun())
             }
             Phase::Active => self.config.transfer.gerund().to_string(),
-            Phase::Quiet { since } => format!(
-                "quiet, countdown starts in {}",
-                clock(self.config.quiet.saturating_sub(now.duration_since(since)))
-            ),
-            Phase::Countdown { .. } => format!(
-                "{} in {} s",
+            // One timer for the whole quiet time: the countdown is only
+            // when the window comes back, not a second clock.
+            Phase::Quiet { since } | Phase::Countdown { since } => format!(
+                "quiet, {} in {}",
                 self.config.action.progressive().to_lowercase(),
-                self.countdown_left(now).unwrap_or(0)
+                clock(self.config.quiet.saturating_sub(now.duration_since(since)))
             ),
         }
     }
@@ -427,11 +447,12 @@ mod tests {
     }
 
     #[test]
-    fn quiet_for_the_whole_window_starts_the_countdown_then_fires() {
+    fn the_countdown_is_the_end_of_the_quiet_time_then_fires() {
         let mut now = Instant::now();
         let mut w = armed(&mut now);
-        // The first quiet sample starts the clock; the window is not over yet.
-        let events = feed(&mut w, &mut now, 0, QUIET.as_secs() as u32);
+        // The first quiet sample starts the clock; the countdown is the last
+        // minute of the five, so four minutes pass first.
+        let events = feed(&mut w, &mut now, 0, (QUIET - COUNTDOWN).as_secs() as u32);
         assert!(events.is_empty());
         assert!(matches!(w.phase, Phase::Quiet { .. }));
         let events = feed(&mut w, &mut now, 0, 1);
@@ -449,11 +470,12 @@ mod tests {
     fn a_dip_shorter_than_the_window_is_ignored() {
         let mut now = Instant::now();
         let mut w = armed(&mut now);
-        feed(&mut w, &mut now, 0, QUIET.as_secs() as u32 - 5);
+        let before_countdown = (QUIET - COUNTDOWN).as_secs() as u32;
+        feed(&mut w, &mut now, 0, before_countdown - 5);
         feed(&mut w, &mut now, BUSY, 1);
         assert_eq!(w.phase, Phase::Active);
         // The quiet clock starts from scratch after the dip.
-        let events = feed(&mut w, &mut now, 0, QUIET.as_secs() as u32);
+        let events = feed(&mut w, &mut now, 0, before_countdown);
         assert!(events.is_empty());
     }
 
@@ -475,6 +497,43 @@ mod tests {
         assert_eq!(w.phase, Phase::Active);
         assert_eq!(w.tick(now + COUNTDOWN), Event::None);
         assert_eq!(w.countdown_left(now), None);
+    }
+
+    #[test]
+    fn a_short_quiet_time_is_half_countdown() {
+        let mut w = watch();
+        w.config.quiet = Duration::from_secs(60);
+        assert_eq!(w.config.countdown(), Duration::from_secs(30));
+        let mut now = Instant::now();
+        feed(&mut w, &mut now, BUSY, ARM_SAMPLES);
+        let events = feed(&mut w, &mut now, 0, 30);
+        assert!(events.is_empty());
+        let events = feed(&mut w, &mut now, 0, 1);
+        assert_eq!(events, vec![Event::CountdownStarted]);
+        assert_eq!(w.countdown_left(now), Some(30));
+        assert_eq!(w.tick(now + Duration::from_secs(30)), Event::Fire);
+    }
+
+    #[test]
+    fn reconfiguring_keeps_progress_and_rejudges_a_countdown() {
+        let mut now = Instant::now();
+        let mut w = armed(&mut now);
+        feed(&mut w, &mut now, 0, QUIET.as_secs() as u32);
+        assert!(matches!(w.phase, Phase::Countdown { .. }));
+
+        // A longer quiet time: back to quiet, with the clock kept.
+        let mut longer = w.config;
+        longer.quiet = QUIET * 2;
+        w.reconfigure(longer);
+        assert!(matches!(w.phase, Phase::Quiet { .. }));
+        assert!(feed(&mut w, &mut now, 0, 1).is_empty());
+        assert_eq!(w.status(now), "quiet, shutting down in 5:00");
+
+        // Watching another direction starts over.
+        let mut upload = w.config;
+        upload.transfer = Transfer::Upload;
+        w.reconfigure(upload);
+        assert_eq!(w.phase, Phase::Waiting { seen: 0 });
     }
 
     #[test]
@@ -505,12 +564,17 @@ mod tests {
         feed(&mut w, &mut now, BUSY, ARM_SAMPLES);
         assert_eq!(w.status(now), "downloading");
         feed(&mut w, &mut now, 0, 66);
-        assert_eq!(w.status(now), "quiet, countdown starts in 3:55");
-        feed(&mut w, &mut now, 0, QUIET.as_secs() as u32 - 65);
-        assert_eq!(w.status(now), "shutting down in 60 s");
+        assert_eq!(w.status(now), "quiet, shutting down in 3:55");
+        feed(
+            &mut w,
+            &mut now,
+            0,
+            (QUIET - COUNTDOWN).as_secs() as u32 - 65,
+        );
+        assert_eq!(w.status(now), "quiet, shutting down in 1:00");
         assert_eq!(
             w.status(now + Duration::from_millis(1500)),
-            "shutting down in 59 s"
+            "quiet, shutting down in 0:58"
         );
     }
 }

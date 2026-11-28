@@ -1716,6 +1716,10 @@ impl ThrottleApp {
                 .as_ref()
                 .is_some_and(|w| w.exe_path == key)
             {
+                if ui.button("Edit power action\u{2026}").clicked() {
+                    self.open_finish_modal(key, name);
+                    ui.close();
+                }
                 if ui.button("Cancel power action").clicked() {
                     self.finish_watch = None;
                     ui.close();
@@ -1743,8 +1747,10 @@ impl ThrottleApp {
         });
     }
 
+    /// Open the dialog for `key`, filled in from the watch already running
+    /// on that process if there is one.
     fn open_finish_modal(&mut self, key: &str, name: &str) {
-        self.finish_modal = Some(FinishModal {
+        let mut modal = FinishModal {
             exe_path: key.to_string(),
             name: name.to_string(),
             action: PowerAction::Shutdown,
@@ -1754,7 +1760,22 @@ impl ThrottleApp {
             quiet_mins: 5,
             force: false,
             error: None,
-        });
+        };
+        if let Some(watch) = self.finish_watch.as_ref().filter(|w| w.exe_path == key) {
+            let config = &watch.config;
+            let (value, unit) = RateUnit::decompose(config.threshold);
+            let value = format!("{value:.2}");
+            modal.threshold = value
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+                .to_string();
+            modal.unit = unit;
+            modal.action = config.action;
+            modal.transfer = config.transfer;
+            modal.quiet_mins = (config.quiet.as_secs() / 60) as u32;
+            modal.force = config.force;
+        }
+        self.finish_modal = Some(modal);
     }
 
     /// The "When transfer finishes" window: pick the action and what counts
@@ -1787,6 +1808,7 @@ impl ThrottleApp {
                     egui::ComboBox::from_id_salt("finish-action")
                         .selected_text(modal.action.label())
                         .show_ui(ui, |ui| {
+                            steady_rows(ui);
                             for a in PowerAction::ALL {
                                 ui.selectable_value(&mut modal.action, a, a.label());
                             }
@@ -1797,6 +1819,7 @@ impl ThrottleApp {
                     egui::ComboBox::from_id_salt("finish-transfer")
                         .selected_text(modal.transfer.label())
                         .show_ui(ui, |ui| {
+                            steady_rows(ui);
                             for t in Transfer::ALL {
                                 ui.selectable_value(&mut modal.transfer, t, t.label());
                             }
@@ -1826,6 +1849,7 @@ impl ThrottleApp {
                     egui::ComboBox::from_id_salt("finish-unit")
                         .selected_text(modal.unit.label())
                         .show_ui(ui, |ui| {
+                            steady_rows(ui);
                             for u in RateUnit::ALL {
                                 ui.selectable_value(&mut modal.unit, u, u.label());
                             }
@@ -1851,10 +1875,9 @@ impl ThrottleApp {
                 ui.label(
                     egui::RichText::new(format!(
                         "Watching starts once the process has stayed above that rate for \
-                         {} seconds. Before the action runs you get a {} second countdown to \
-                         cancel it.",
-                        finish_watch::ARM_SAMPLES,
-                        finish_watch::COUNTDOWN.as_secs()
+                         {} seconds. The bar at the top shows the time left and a Cancel \
+                         button, and Throttle comes back on screen near the end.",
+                        finish_watch::ARM_SAMPLES
                     ))
                     .weak()
                     .small(),
@@ -1875,7 +1898,14 @@ impl ThrottleApp {
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Start").clicked() {
+                    let editing = self
+                        .finish_watch
+                        .as_ref()
+                        .is_some_and(|w| w.exe_path == modal.exe_path);
+                    if ui
+                        .button(if editing { "Update" } else { "Start" })
+                        .clicked()
+                    {
                         start = true;
                     }
                     if ui.button("Cancel").clicked() {
@@ -1903,17 +1933,19 @@ impl ThrottleApp {
                 return;
             };
             self.finish_error = None;
-            self.finish_watch = Some(FinishWatch::new(
-                modal.exe_path,
-                modal.name,
-                finish_watch::Config {
-                    transfer: modal.transfer,
-                    threshold,
-                    quiet: Duration::from_secs(u64::from(modal.quiet_mins) * 60),
-                    action: modal.action,
-                    force: modal.force,
-                },
-            ));
+            let config = finish_watch::Config {
+                transfer: modal.transfer,
+                threshold,
+                quiet: Duration::from_secs(u64::from(modal.quiet_mins) * 60),
+                action: modal.action,
+                force: modal.force,
+            };
+            match &mut self.finish_watch {
+                Some(watch) if watch.exe_path == modal.exe_path => watch.reconfigure(config),
+                _ => {
+                    self.finish_watch = Some(FinishWatch::new(modal.exe_path, modal.name, config));
+                }
+            }
             return; // done, modal closes
         }
 
@@ -1929,6 +1961,7 @@ impl ThrottleApp {
         let now = Instant::now();
         let mut cancel = false;
         let mut dismiss = false;
+        let mut edit = false;
         egui::Panel::top("finish_banner").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if let Some(e) = &self.finish_error {
@@ -1961,54 +1994,17 @@ impl ThrottleApp {
                     humanize_rate(watch.config.threshold),
                     watch.config.quiet.as_secs() / 60
                 ));
+                edit = ui.button("Edit").clicked();
                 cancel = ui.button("Cancel").clicked();
             });
         });
+        if edit && let Some(watch) = &self.finish_watch {
+            let (key, name) = (watch.exe_path.clone(), watch.name.clone());
+            self.open_finish_modal(&key, &name);
+        }
         if dismiss {
             self.finish_error = None;
         }
-        if cancel {
-            self.finish_watch = None;
-        }
-    }
-
-    /// The last chance to cancel: a centred window for the whole countdown.
-    fn draw_finish_countdown(&mut self, ctx: &egui::Context) {
-        let now = Instant::now();
-        let Some(watch) = &self.finish_watch else {
-            return;
-        };
-        let Some(left) = watch.countdown_left(now) else {
-            return;
-        };
-        let mut cancel = false;
-        egui::Window::new("Transfer finished")
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(format!(
-                        "{} has stopped {}.",
-                        watch.name,
-                        watch.config.transfer.gerund()
-                    ));
-                    ui.add_space(4.0);
-                    ui.heading(
-                        egui::RichText::new(format!(
-                            "{} in {left} s",
-                            watch.config.action.progressive()
-                        ))
-                        .color(self.accents.block),
-                    );
-                    ui.add_space(8.0);
-                    if ui.button("Cancel").clicked() {
-                        cancel = true;
-                    }
-                    ui.add_space(4.0);
-                });
-            });
         if cancel {
             self.finish_watch = None;
         }
@@ -2086,6 +2082,7 @@ impl ThrottleApp {
                     egui::ComboBox::from_id_salt("rate-unit")
                         .selected_text(modal.unit.label())
                         .show_ui(ui, |ui| {
+                            steady_rows(ui);
                             for u in RateUnit::ALL {
                                 ui.selectable_value(&mut modal.unit, u, u.label());
                             }
@@ -2175,7 +2172,7 @@ impl eframe::App for ThrottleApp {
 
         // The watch runs here, not in `ui`, because the window is usually
         // hidden to the tray by the time an overnight transfer finishes.
-        // The countdown brings it back so the Cancel button can be reached.
+        // Near the end it comes back so the Cancel button can be reached.
         if countdown_started {
             self.start_hidden = None;
             self.show_window(ctx);
@@ -2299,7 +2296,6 @@ impl eframe::App for ThrottleApp {
         self.draw_table(ui, &snap);
         self.draw_limit_modal(&ctx);
         self.draw_finish_modal(&ctx);
-        self.draw_finish_countdown(&ctx);
         self.draw_about(&ctx);
         self.draw_customise_window(&ctx);
         self.draw_import_error(&ctx);
@@ -2378,6 +2374,20 @@ fn pill(ui: &mut egui::Ui, text: &str) -> egui::Response {
             );
         })
         .response
+}
+
+/// Dropdown rows are unframed until hovered, and a hovered frame is larger
+/// by its stroke. Dropping the stroke, as menus do, keeps the rows still.
+fn steady_rows(ui: &mut egui::Ui) {
+    let widgets = &mut ui.visuals_mut().widgets;
+    for state in [
+        &mut widgets.inactive,
+        &mut widgets.hovered,
+        &mut widgets.active,
+        &mut widgets.open,
+    ] {
+        state.bg_stroke = egui::Stroke::NONE;
+    }
 }
 
 /// Drop the oldest samples so at most `keep` remain.
