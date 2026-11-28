@@ -16,7 +16,7 @@ use crate::tray::{self, TrayAction, TrayRule};
 
 use crate::backend::rules;
 use crate::backend::synthetic::{is_shapable, is_system};
-use crate::finish_watch::{self, FinishWatch, PowerAction};
+use crate::finish_watch::{self, FinishWatch, PowerAction, Transfer};
 use crate::settings::{self, Settings, SortColumn, View};
 use crate::types::{Command, ProcessStats, Rule, Snapshot};
 use crate::units::{GB, KB, MB, humanize_bytes, humanize_rate, settle};
@@ -292,12 +292,13 @@ struct LimitModal {
     error: Option<String>,
 }
 
-/// State for the "When download finishes" window.
+/// State for the "When transfer finishes" window.
 struct FinishModal {
     exe_path: String,
     name: String,
     action: PowerAction,
-    /// Rate below which the download counts as finished, as typed.
+    transfer: Transfer,
+    /// Rate below which the transfer counts as finished, as typed.
     threshold: String,
     unit: RateUnit,
     /// Minutes the rate must stay below the threshold.
@@ -327,7 +328,7 @@ pub struct ThrottleApp {
 
     limit_modal: Option<LimitModal>,
     finish_modal: Option<FinishModal>,
-    /// The running "When download finishes" watch. Never persisted: it is a
+    /// The running "When transfer finishes" watch. Never persisted: it is a
     /// one shot for this run, so it cannot fire by surprise on a later one.
     finish_watch: Option<FinishWatch>,
     /// Why the power action failed; shown in the banner until dismissed.
@@ -1719,7 +1720,7 @@ impl ThrottleApp {
                     self.finish_watch = None;
                     ui.close();
                 }
-            } else if ui.button("When download finishes\u{2026}").clicked() {
+            } else if ui.button("When transfer finishes\u{2026}").clicked() {
                 self.open_finish_modal(key, name);
                 ui.close();
             }
@@ -1747,6 +1748,7 @@ impl ThrottleApp {
             exe_path: key.to_string(),
             name: name.to_string(),
             action: PowerAction::Shutdown,
+            transfer: Transfer::Download,
             threshold: "100".to_string(),
             unit: RateUnit::KBps,
             quiet_mins: 5,
@@ -1755,7 +1757,7 @@ impl ThrottleApp {
         });
     }
 
-    /// The "When download finishes" window: pick the action and what counts
+    /// The "When transfer finishes" window: pick the action and what counts
     /// as finished, then start the watch.
     fn draw_finish_modal(&mut self, ctx: &egui::Context) {
         let Some(mut modal) = self.finish_modal.take() else {
@@ -1766,7 +1768,7 @@ impl ThrottleApp {
         let mut start = false;
         let mut cancel = false;
 
-        egui::Window::new("When download finishes")
+        egui::Window::new("When transfer finishes")
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
@@ -1776,7 +1778,7 @@ impl ThrottleApp {
                     ui.label(format!("Process: {}", modal.name));
                     pill(ui, "Experimental").on_hover_text(
                         "New and lightly tested. A long connection outage can look like a \
-                         finished download.",
+                         finished transfer.",
                     );
                 });
                 ui.add_space(4.0);
@@ -1791,7 +1793,22 @@ impl ThrottleApp {
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Finished when download stays below");
+                    ui.label("Watch");
+                    egui::ComboBox::from_id_salt("finish-transfer")
+                        .selected_text(modal.transfer.label())
+                        .show_ui(ui, |ui| {
+                            for t in Transfer::ALL {
+                                ui.selectable_value(&mut modal.transfer, t, t.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text(
+                            "Upload never goes quiet for a client that keeps seeding, so the \
+                             action would never run.",
+                        );
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Finished when it stays below");
                     let spacing = ui.spacing();
                     let button_height = spacing.interact_size.y.max(
                         ui.text_style_height(&egui::TextStyle::Button)
@@ -1833,7 +1850,7 @@ impl ThrottleApp {
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(format!(
-                        "Watching starts once the process has downloaded above that rate for \
+                        "Watching starts once the process has stayed above that rate for \
                          {} seconds. Before the action runs you get a {} second countdown to \
                          cancel it.",
                         finish_watch::ARM_SAMPLES,
@@ -1890,6 +1907,7 @@ impl ThrottleApp {
                 modal.exe_path,
                 modal.name,
                 finish_watch::Config {
+                    transfer: modal.transfer,
                     threshold,
                     quiet: Duration::from_secs(u64::from(modal.quiet_mins) * 60),
                     action: modal.action,
@@ -1902,7 +1920,7 @@ impl ThrottleApp {
         self.finish_modal = Some(modal);
     }
 
-    /// A banner while a "When download finishes" watch runs (or its action
+    /// A banner while a "When transfer finishes" watch runs (or its action
     /// failed): what it waits for, where it is, and a way to cancel it.
     fn draw_finish_banner(&mut self, ui: &mut egui::Ui) {
         if self.finish_watch.is_none() && self.finish_error.is_none() {
@@ -1925,9 +1943,10 @@ impl ThrottleApp {
                     return;
                 };
                 let text = egui::RichText::new(format!(
-                    "{} when {} finishes downloading: {}",
+                    "{} when {} finishes {}: {}",
                     watch.config.action.label(),
                     watch.name,
+                    watch.config.transfer.gerund(),
                     watch.status(now)
                 ))
                 .strong();
@@ -1963,14 +1982,18 @@ impl ThrottleApp {
             return;
         };
         let mut cancel = false;
-        egui::Window::new("Download finished")
+        egui::Window::new("Transfer finished")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
-                    ui.label(format!("{} has stopped downloading.", watch.name));
+                    ui.label(format!(
+                        "{} has stopped {}.",
+                        watch.name,
+                        watch.config.transfer.gerund()
+                    ));
                     ui.add_space(4.0);
                     ui.heading(
                         egui::RichText::new(format!(
@@ -2135,7 +2158,7 @@ impl eframe::App for ThrottleApp {
                 let rate = snap
                     .processes
                     .get(&watch.exe_path)
-                    .map_or(0, |p| p.down_rate);
+                    .map_or(0, |p| watch.config.transfer.rate(p.down_rate, p.up_rate));
                 countdown_started |=
                     watch.sample(rate, now) == finish_watch::Event::CountdownStarted;
             }
@@ -2151,7 +2174,7 @@ impl eframe::App for ThrottleApp {
         }
 
         // The watch runs here, not in `ui`, because the window is usually
-        // hidden to the tray by the time an overnight download finishes.
+        // hidden to the tray by the time an overnight transfer finishes.
         // The countdown brings it back so the Cancel button can be reached.
         if countdown_started {
             self.start_hidden = None;

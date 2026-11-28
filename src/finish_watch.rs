@@ -1,17 +1,17 @@
-//! "When download finishes": watch one process and run a power action once
-//! its download has gone quiet.
+//! "When transfer finishes": watch one process and run a power action once
+//! its download, its upload or both have gone quiet.
 //!
-//! [`FinishWatch`] is a small state machine fed one download rate per
-//! snapshot (about once a second) with the time passed in, so it can be
-//! tested without waiting:
+//! [`FinishWatch`] is a small state machine fed one rate per snapshot (about
+//! once a second) with the time passed in, so it can be tested without
+//! waiting. Which rate that is comes from [`Transfer::rate`]:
 //!
-//! 1. `Waiting`: nothing happens until the process has downloaded at or above
-//!    the threshold for [`ARM_SAMPLES`] samples in a row. An idle process can
+//! 1. `Waiting`: nothing happens until the rate has been at or above the
+//!    threshold for [`ARM_SAMPLES`] samples in a row. An idle process can
 //!    therefore never trigger the action, and neither can a stray burst.
-//! 2. `Downloading`: armed. The first sample below the threshold starts the
+//! 2. `Active`: armed. The first sample below the threshold starts the
 //!    quiet clock.
 //! 3. `Quiet`: the rate has stayed below the threshold. Any sample at or
-//!    above it goes back to `Downloading`; staying quiet for the configured
+//!    above it goes back to `Active`; staying quiet for the configured
 //!    time starts the countdown.
 //! 4. `Countdown`: the last chance to cancel. Traffic picking up again also
 //!    cancels it. When it runs out the watch reports [`Event::Fire`].
@@ -30,7 +30,56 @@ pub const COUNTDOWN: Duration = Duration::from_secs(60);
 /// Keep `shutdown.exe` from flashing a console window.
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// What to do once the download has finished.
+/// Which direction of a process's traffic the watch follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transfer {
+    Download,
+    Upload,
+    /// Finished only once download and upload are quiet together.
+    Both,
+}
+
+impl Transfer {
+    pub const ALL: [Transfer; 3] = [Transfer::Download, Transfer::Upload, Transfer::Both];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Transfer::Download => "Download",
+            Transfer::Upload => "Upload",
+            Transfer::Both => "Download and upload",
+        }
+    }
+
+    /// "the download", as in "waiting for the download to start".
+    pub fn noun(self) -> &'static str {
+        match self {
+            Transfer::Download => "download",
+            Transfer::Upload => "upload",
+            Transfer::Both => "transfer",
+        }
+    }
+
+    /// "downloading", as in "finishes downloading".
+    pub fn gerund(self) -> &'static str {
+        match self {
+            Transfer::Download => "downloading",
+            Transfer::Upload => "uploading",
+            Transfer::Both => "transferring",
+        }
+    }
+
+    /// The rate to feed the watch from a process's two rates. For `Both` it
+    /// is the larger one, so either direction keeps the watch active.
+    pub fn rate(self, down: u64, up: u64) -> u64 {
+        match self {
+            Transfer::Download => down,
+            Transfer::Upload => up,
+            Transfer::Both => down.max(up),
+        }
+    }
+}
+
+/// What to do once the transfer has finished.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PowerAction {
     Shutdown,
@@ -67,7 +116,8 @@ impl PowerAction {
 /// The user's choices from the dialog.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
-    /// Download rates below this, in bytes per second, count as quiet.
+    pub transfer: Transfer,
+    /// Rates below this, in bytes per second, count as quiet.
     pub threshold: u64,
     /// How long the rate must stay quiet before the countdown starts.
     pub quiet: Duration,
@@ -83,7 +133,7 @@ pub enum Phase {
     Waiting {
         seen: u32,
     },
-    Downloading,
+    Active,
     Quiet {
         since: Instant,
     },
@@ -123,28 +173,29 @@ impl FinishWatch {
         }
     }
 
-    /// Feed the download rate from one snapshot. A process missing from the
-    /// snapshot (it exited, as launchers often do when done) counts as zero.
-    pub fn sample(&mut self, down_rate: u64, now: Instant) -> Event {
-        let busy = down_rate >= self.config.threshold;
+    /// Feed the rate from one snapshot (see [`Transfer::rate`]). A process
+    /// missing from the snapshot (it exited, as launchers often do when
+    /// done) counts as zero.
+    pub fn sample(&mut self, rate: u64, now: Instant) -> Event {
+        let busy = rate >= self.config.threshold;
         match self.phase {
             Phase::Waiting { seen } => {
                 self.phase = if !busy {
                     Phase::Waiting { seen: 0 }
                 } else if seen + 1 >= ARM_SAMPLES {
-                    Phase::Downloading
+                    Phase::Active
                 } else {
                     Phase::Waiting { seen: seen + 1 }
                 };
             }
-            Phase::Downloading => {
+            Phase::Active => {
                 if !busy {
                     self.phase = Phase::Quiet { since: now };
                 }
             }
             Phase::Quiet { since } => {
                 if busy {
-                    self.phase = Phase::Downloading;
+                    self.phase = Phase::Active;
                 } else if now.duration_since(since) >= self.config.quiet {
                     self.phase = Phase::Countdown {
                         until: now + COUNTDOWN,
@@ -154,7 +205,7 @@ impl FinishWatch {
             }
             Phase::Countdown { .. } => {
                 if busy {
-                    self.phase = Phase::Downloading;
+                    self.phase = Phase::Active;
                 }
             }
         }
@@ -183,12 +234,13 @@ impl FinishWatch {
     /// One line on where the watch is, for the banner.
     pub fn status(&self, now: Instant) -> String {
         match self.phase {
-            Phase::Waiting { .. } => "waiting for the download to start".to_string(),
-            Phase::Downloading => "downloading".to_string(),
+            Phase::Waiting { .. } => {
+                format!("waiting for the {} to start", self.config.transfer.noun())
+            }
+            Phase::Active => self.config.transfer.gerund().to_string(),
             Phase::Quiet { since } => format!(
-                "quiet for {} of {}",
-                clock(now.duration_since(since)),
-                clock(self.config.quiet)
+                "quiet, countdown starts in {}",
+                clock(self.config.quiet.saturating_sub(now.duration_since(since)))
             ),
             Phase::Countdown { .. } => format!(
                 "{} in {} s",
@@ -209,7 +261,7 @@ fn clock(d: Duration) -> String {
 /// sleep has no command line of its own, so it uses the power API from a
 /// thread, because that call only returns when the machine wakes up again.
 pub fn run(action: PowerAction, force: bool) -> Result<(), String> {
-    tracing::info!("download finished: running {action:?} (force: {force})");
+    tracing::info!("transfer finished: running {action:?} (force: {force})");
     match action {
         PowerAction::Shutdown => {
             // `/t 0`: our own countdown has already run. A delay above zero
@@ -311,6 +363,7 @@ mod tests {
             r"c:\games\launcher.exe".to_string(),
             "launcher.exe".to_string(),
             Config {
+                transfer: Transfer::Download,
                 threshold: THRESHOLD,
                 quiet: QUIET,
                 action: PowerAction::Shutdown,
@@ -333,11 +386,11 @@ mod tests {
         events
     }
 
-    /// A watch that has armed and is in `Downloading`.
+    /// A watch that has armed and is in `Active`.
     fn armed(now: &mut Instant) -> FinishWatch {
         let mut w = watch();
         feed(&mut w, now, BUSY, ARM_SAMPLES);
-        assert_eq!(w.phase, Phase::Downloading);
+        assert_eq!(w.phase, Phase::Active);
         w
     }
 
@@ -368,7 +421,7 @@ mod tests {
         let mut w = watch();
         let mut now = Instant::now();
         feed(&mut w, &mut now, THRESHOLD, ARM_SAMPLES);
-        assert_eq!(w.phase, Phase::Downloading);
+        assert_eq!(w.phase, Phase::Active);
         feed(&mut w, &mut now, THRESHOLD - 1, 1);
         assert!(matches!(w.phase, Phase::Quiet { .. }));
     }
@@ -398,7 +451,7 @@ mod tests {
         let mut w = armed(&mut now);
         feed(&mut w, &mut now, 0, QUIET.as_secs() as u32 - 5);
         feed(&mut w, &mut now, BUSY, 1);
-        assert_eq!(w.phase, Phase::Downloading);
+        assert_eq!(w.phase, Phase::Active);
         // The quiet clock starts from scratch after the dip.
         let events = feed(&mut w, &mut now, 0, QUIET.as_secs() as u32);
         assert!(events.is_empty());
@@ -419,9 +472,29 @@ mod tests {
         feed(&mut w, &mut now, 0, QUIET.as_secs() as u32 + 1);
         assert!(matches!(w.phase, Phase::Countdown { .. }));
         feed(&mut w, &mut now, BUSY, 1);
-        assert_eq!(w.phase, Phase::Downloading);
+        assert_eq!(w.phase, Phase::Active);
         assert_eq!(w.tick(now + COUNTDOWN), Event::None);
         assert_eq!(w.countdown_left(now), None);
+    }
+
+    #[test]
+    fn the_transfer_picks_which_rate_is_watched() {
+        assert_eq!(Transfer::Download.rate(5, 9), 5);
+        assert_eq!(Transfer::Upload.rate(5, 9), 9);
+        // Either direction keeps a watch on both active.
+        assert_eq!(Transfer::Both.rate(5, 9), 9);
+        assert_eq!(Transfer::Both.rate(9, 5), 9);
+        assert_eq!(Transfer::Both.rate(0, 0), 0);
+    }
+
+    #[test]
+    fn status_names_the_watched_direction() {
+        let mut w = watch();
+        w.config.transfer = Transfer::Upload;
+        let mut now = Instant::now();
+        assert_eq!(w.status(now), "waiting for the upload to start");
+        feed(&mut w, &mut now, BUSY, ARM_SAMPLES);
+        assert_eq!(w.status(now), "uploading");
     }
 
     #[test]
@@ -432,7 +505,7 @@ mod tests {
         feed(&mut w, &mut now, BUSY, ARM_SAMPLES);
         assert_eq!(w.status(now), "downloading");
         feed(&mut w, &mut now, 0, 66);
-        assert_eq!(w.status(now), "quiet for 1:05 of 5:00");
+        assert_eq!(w.status(now), "quiet, countdown starts in 3:55");
         feed(&mut w, &mut now, 0, QUIET.as_secs() as u32 - 65);
         assert_eq!(w.status(now), "shutting down in 60 s");
         assert_eq!(
