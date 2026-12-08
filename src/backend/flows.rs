@@ -510,7 +510,10 @@ mod tests {
         t.add_unattributed(4000, 500);
         let (procs, td, tu) = t.snapshot();
         let s = procs.get(UNKNOWN_EXE).unwrap();
-        assert_eq!(s.name, "Unknown");
+        // The row is found by its key, which is never translated. Its display
+        // name depends on the interface language (the process-wide setting),
+        // so it is asserted where that can be pinned: `synthetic`'s own tests.
+        assert_eq!(s.exe_path, UNKNOWN_EXE);
         assert_eq!(s.down_rate, 4000);
         assert_eq!(s.up_rate, 500);
         // Unattributed traffic is part of the link totals.

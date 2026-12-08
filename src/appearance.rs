@@ -5,11 +5,10 @@
 //! style exactly as it is. `apply` must run after `theme::apply`, which
 //! resets both stock visuals.
 
-use eframe::egui::{
-    self, CornerRadius, FontDefinitions, FontFamily, Id, Shadow, Spacing, Ui, vec2,
-};
+use eframe::egui::{self, CornerRadius, Id, Shadow, Spacing, Ui, vec2};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::tr;
 use crate::theme::{self, Accents};
 
 /// Corner rounding of widgets, windows and menus.
@@ -220,23 +219,18 @@ fn font_id() -> Id {
 
 /// Switch the UI font family, remembering what was installed so that the
 /// default never calls `set_fonts` (which compares the font data).
+/// The definitions come from `i18n::font`, which is also what puts the CJK
+/// fallback in: `set_fonts` replaces the whole stack, so building it here
+/// would drop Chinese back to tofu boxes whenever the family changed.
 fn apply_font(ctx: &egui::Context, font: Font) {
-    let current = ctx
-        .data(|d| d.get_temp::<Font>(font_id()))
-        .unwrap_or(Font::Default);
-    if current == font {
+    // `None` means nothing was installed yet, which is different from "the
+    // default was installed": defaulting to `Font::Default` here would skip
+    // the very first call and leave the stock fonts (no CJK face) in place.
+    let current = ctx.data(|d| d.get_temp::<Font>(font_id()));
+    if current == Some(font) {
         return;
     }
-    let mut fonts = FontDefinitions::default();
-    if font == Font::Monospace {
-        let mono = fonts
-            .families
-            .get(&FontFamily::Monospace)
-            .cloned()
-            .unwrap_or_default();
-        fonts.families.insert(FontFamily::Proportional, mono);
-    }
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(crate::i18n::font::definitions(font == Font::Monospace));
     ctx.data_mut(|d| d.insert_temp(font_id(), font));
 }
 
@@ -245,15 +239,14 @@ const STOCK_ACCENTS: [&str; 3] = ["#4caf50", "#2196f3", "#e53935"];
 
 /// The body of the Customise window. Returns true when anything changed,
 /// so the caller can re-apply and save.
-pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
+pub fn customise_ui(ui: &mut Ui, a: &mut Appearance, language: &mut String) -> bool {
     let mut changed = false;
 
     egui::Grid::new("customise_grid")
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
-            ui.label("Corners")
-                .on_hover_text("How rounded buttons, menus and windows are.");
+            ui.label(tr!(CsCorners)).on_hover_text(tr!(CsCornersHint));
             ui.horizontal(|ui| {
                 for c in Corners::ALL {
                     changed |= ui
@@ -263,8 +256,7 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
             });
             ui.end_row();
 
-            ui.label("Density")
-                .on_hover_text("Spacing between widgets and the height of table rows.");
+            ui.label(tr!(CsDensity)).on_hover_text(tr!(CsDensityHint));
             ui.horizontal(|ui| {
                 for d in Density::ALL {
                     changed |= ui
@@ -274,8 +266,7 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
             });
             ui.end_row();
 
-            ui.label("Scale")
-                .on_hover_text("Size of everything in the window.");
+            ui.label(tr!(CsScale)).on_hover_text(tr!(CsScaleHint));
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
                     for step in SCALE_STEPS {
@@ -287,12 +278,11 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
                         }
                     }
                 });
-                ui.weak("Ctrl + and Ctrl - also zoom; the setting is remembered.");
+                ui.weak(tr!(CsScaleHint2));
             });
             ui.end_row();
 
-            ui.label("Font")
-                .on_hover_text("The typeface used for the whole window.");
+            ui.label(tr!(CsFont)).on_hover_text(tr!(CsFontHint));
             ui.horizontal(|ui| {
                 for f in Font::ALL {
                     changed |= ui.radio_value(&mut a.font, f, font_label(f)).changed();
@@ -300,33 +290,56 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
             });
             ui.end_row();
 
-            ui.label("Details");
+            ui.label(tr!(CsLanguage)).on_hover_text(tr!(CsLanguageHint));
+            ui.horizontal(|ui| {
+                // "Follow Windows" is a real choice of its own: without it,
+                // picking a language once is one-way until "Reset to
+                // defaults", which resets the look as well.
+                let follows_system = crate::i18n::Lang::from_id(language).is_none();
+                if ui.radio(follows_system, tr!(CsLanguageSystem)).clicked() && !follows_system {
+                    *language = "system".to_string();
+                    changed = true;
+                }
+                // Each language is offered in its own script, so the picker
+                // is usable even when the current language is unreadable.
+                for &lang in crate::i18n::Lang::ALL {
+                    let selected =
+                        !follows_system && crate::i18n::Lang::from_id(language) == Some(lang);
+                    if ui.radio(selected, lang.label()).clicked() && !selected {
+                        *language = lang.id().to_string();
+                        changed = true;
+                    }
+                }
+            });
+            ui.end_row();
+
+            ui.label(tr!(CsDetails));
             ui.vertical(|ui| {
                 changed |= ui
-                    .checkbox(&mut a.shadows, "Shadows")
-                    .on_hover_text("Drop shadows under menus, popups and windows.")
+                    .checkbox(&mut a.shadows, tr!(CsShadows))
+                    .on_hover_text(tr!(CsShadowsHint))
                     .changed();
                 changed |= ui
-                    .checkbox(&mut a.stripes, "Table stripes")
-                    .on_hover_text("Shade every other row of the process table.")
+                    .checkbox(&mut a.stripes, tr!(CsStripes))
+                    .on_hover_text(tr!(CsStripesHint))
                     .changed();
                 changed |= ui
-                    .checkbox(&mut a.button_frames, "Button frames")
-                    .on_hover_text("Draw a frame around buttons; off shows flat text buttons.")
+                    .checkbox(&mut a.button_frames, tr!(CsButtonFrames))
+                    .on_hover_text(tr!(CsButtonFramesHint))
                     .changed();
                 changed |= ui
-                    .checkbox(&mut a.numbers_monospace, "Monospace numbers")
-                    .on_hover_text("Line up the rate and total columns in a fixed width font.")
+                    .checkbox(&mut a.numbers_monospace, tr!(CsMonoNumbers))
+                    .on_hover_text(tr!(CsMonoNumbersHint))
                     .changed();
             });
             ui.end_row();
 
-            ui.label("Accents");
+            ui.label(tr!(CsAccents));
             ui.vertical(|ui| {
                 let mut custom = a.accent_override.is_some();
                 if ui
-                    .checkbox(&mut custom, "Custom accents")
-                    .on_hover_text("Pick your own download, upload and blocked colours.")
+                    .checkbox(&mut custom, tr!(CsCustomAccents))
+                    .on_hover_text(tr!(CsCustomAccentsHint))
                     .changed()
                 {
                     a.accent_override = custom.then(|| {
@@ -337,9 +350,9 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
                 }
                 if let Some(o) = a.accent_override.as_mut() {
                     for ((label, value), stock) in [
-                        ("Download", &mut o.down),
-                        ("Upload", &mut o.up),
-                        ("Blocked", &mut o.block),
+                        (tr!(CsAccentDownload), &mut o.down),
+                        (tr!(CsAccentUpload), &mut o.up),
+                        (tr!(CsAccentBlocked), &mut o.block),
                     ]
                     .into_iter()
                     .zip(STOCK_ACCENTS)
@@ -362,8 +375,8 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
 
     ui.separator();
     if ui
-        .button("Reset to defaults")
-        .on_hover_text("Go back to the stock look.")
+        .button(tr!(CsReset))
+        .on_hover_text(tr!(CsResetHint))
         .clicked()
         && *a != Appearance::default()
     {
@@ -375,25 +388,25 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
 
 fn corners_label(c: Corners) -> &'static str {
     match c {
-        Corners::None => "Square",
-        Corners::Subtle => "Subtle",
-        Corners::Round => "Round",
-        Corners::Pill => "Pill",
+        Corners::None => tr!(CsCornerNone),
+        Corners::Subtle => tr!(CsCornerSubtle),
+        Corners::Round => tr!(CsCornerRound),
+        Corners::Pill => tr!(CsCornerPill),
     }
 }
 
 fn density_label(d: Density) -> &'static str {
     match d {
-        Density::Compact => "Compact",
-        Density::Normal => "Normal",
-        Density::Spacious => "Spacious",
+        Density::Compact => tr!(CsDensityCompact),
+        Density::Normal => tr!(CsDensityNormal),
+        Density::Spacious => tr!(CsDensitySpacious),
     }
 }
 
 fn font_label(f: Font) -> &'static str {
     match f {
-        Font::Default => "Default",
-        Font::Monospace => "Monospace",
+        Font::Default => tr!(CsFontDefault),
+        Font::Monospace => tr!(CsFontMonospace),
     }
 }
 
@@ -516,12 +529,17 @@ mod tests {
         }
     }
 
+    /// The flag exists so that an unchanged family does not rebuild the font
+    /// stack every frame. A fresh context has no flag at all, and the first
+    /// `apply_font` must install the stack anyway: that is what puts the CJK
+    /// face in, and skipping it left Chinese as tofu boxes.
     #[test]
     fn font_flag_tracks_the_installed_family() {
         let ctx = egui::Context::default();
         let flag = |ctx: &egui::Context| ctx.data(|d| d.get_temp::<Font>(font_id()));
+        assert_eq!(flag(&ctx), None, "nothing installed yet");
         apply_font(&ctx, Font::Default);
-        assert_eq!(flag(&ctx), None);
+        assert_eq!(flag(&ctx), Some(Font::Default), "the first call installs");
         apply_font(&ctx, Font::Monospace);
         assert_eq!(flag(&ctx), Some(Font::Monospace));
         apply_font(&ctx, Font::Default);
@@ -570,5 +588,34 @@ mod tests {
         assert!(a.accents().is_some());
         a.accent_override.as_mut().unwrap().up = "blue".into();
         assert!(a.accents().is_none());
+    }
+
+    /// A fresh context plus the default appearance must end up with the CJK
+    /// face: the first `apply` used to skip `set_fonts` because the remembered
+    /// font defaulted to "default", leaving the stock fonts in place and every
+    /// Chinese character a tofu box.
+    #[test]
+    fn the_first_apply_installs_the_font_stack() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+
+        apply(&ctx, &Appearance::default());
+
+        // `set_fonts` is queued; one pass picks it up.
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+
+        let font = egui::FontId::new(20.0, eframe::egui::FontFamily::Proportional);
+        let measured = ctx.fonts_mut(|f| {
+            f.layout_no_wrap("设置".to_owned(), font, egui::Color32::WHITE)
+                .size()
+                .x
+        });
+        // Two CJK characters at 20 points are two ems wide.
+        assert!(
+            (measured - 40.0).abs() < 0.5,
+            "the default appearance did not install the CJK face: {measured} points"
+        );
     }
 }

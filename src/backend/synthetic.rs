@@ -5,6 +5,8 @@
 //! owns those keys, how they are displayed, and the rule that they are never
 //! shaped, so the engine, the flow table, and the GUI agree on one definition.
 
+use crate::i18n::{Lang, Tr};
+
 /// Pseudo executable path for traffic that could not be attributed to any
 /// process. Surfaced to the GUI as the "Unknown" row.
 pub const UNKNOWN_EXE: &str = "<unknown>";
@@ -30,9 +32,18 @@ pub fn is_system(exe: &str) -> bool {
 
 /// Display name for an executable key, special-casing the synthetic rows.
 pub fn display_name(exe: &str) -> String {
+    display_name_in(exe, Lang::current())
+}
+
+/// [`display_name`] in an explicit language.
+///
+/// The keys themselves ([`UNKNOWN_EXE`], [`SYSTEM_EXE`]) stay as they are:
+/// they are stored in `rules.json` and compared throughout the backend, so only
+/// what the table, the detail panel and the tray show is translated.
+pub fn display_name_in(exe: &str, lang: Lang) -> String {
     match exe {
-        UNKNOWN_EXE => "Unknown".to_string(),
-        SYSTEM_EXE => "System".to_string(),
+        UNKNOWN_EXE => Tr::RowUnknown.text_in(lang).to_string(),
+        SYSTEM_EXE => Tr::RowSystem.text_in(lang).to_string(),
         other => file_name(other),
     }
 }
@@ -60,7 +71,12 @@ mod tests {
         assert_eq!(file_name("c:\\a\\b\\thing.exe"), "thing.exe");
         assert_eq!(file_name("/usr/bin/curl"), "curl");
         assert_eq!(file_name("bare.exe"), "bare.exe");
-        assert_eq!(display_name(UNKNOWN_EXE), "Unknown");
-        assert_eq!(display_name(SYSTEM_EXE), "System");
+        assert_eq!(display_name_in(UNKNOWN_EXE, Lang::En), "Unknown");
+        assert_eq!(display_name_in(SYSTEM_EXE, Lang::En), "System");
+        assert_eq!(display_name_in(UNKNOWN_EXE, Lang::ZhCn), "未知");
+        assert_eq!(display_name_in(SYSTEM_EXE, Lang::ZhCn), "系统");
+        // The keys are not translated: they are what rules.json stores.
+        assert_eq!(UNKNOWN_EXE, "<unknown>");
+        assert_eq!(SYSTEM_EXE, "system");
     }
 }

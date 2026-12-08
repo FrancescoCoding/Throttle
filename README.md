@@ -47,6 +47,9 @@ https://github.com/user-attachments/assets/9413bec4-a48a-41c2-9e75-7e6207d80d4f
 - Optional colour themes (Themes menu): editor and community palettes, import
   of any editor colour theme JSON, Customise (corners, density, scale, fonts,
   accents) and View (columns, plot, always on top, compact). Stock by default.
+- Interface language (Customise): English and Simplified Chinese, following
+  Windows by default. The strings live in one table, so adding a language is
+  a row and a column rather than a code change.
 - Filter box above the table (Ctrl+F) and an Active chip that hides idle
   processes. The window size and position, panel
   sizes, column widths and sort order are remembered across restarts.

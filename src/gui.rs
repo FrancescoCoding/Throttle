@@ -17,6 +17,7 @@ use crate::tray::{self, TrayAction, TrayRule};
 use crate::backend::rules;
 use crate::backend::synthetic::{is_shapable, is_system};
 use crate::finish_watch::{self, FinishWatch, PowerAction, Transfer};
+use crate::i18n::{Lang, Tr, tr, trf};
 use crate::settings::{self, Settings, SortColumn, View};
 use crate::types::{Command, ProcessStats, Rule, Snapshot};
 use crate::units::{GB, KB, MB, humanize_bytes, humanize_rate, settle};
@@ -27,13 +28,15 @@ use crate::{appearance, autostart, icon, single_instance, theme};
 /// View menu changes it through `View::history_secs`.
 const TOTAL_HISTORY_LEN: usize = 120;
 
-/// Header plot history choices in the View menu: `(seconds, label)`.
-const HISTORY_CHOICES: [(usize, &str); 4] = [
-    (60, "1 minute"),
-    (120, "2 minutes"),
-    (300, "5 minutes"),
-    (600, "10 minutes"),
-];
+/// Header plot history choices in the View menu: `(seconds, key)`.
+fn history_choices() -> [(usize, Tr); 4] {
+    [
+        (60, Tr::PlotHistory1Min),
+        (120, Tr::PlotHistory2Min),
+        (300, Tr::PlotHistory5Min),
+        (600, Tr::PlotHistory10Min),
+    ]
+}
 
 /// Plot line width choices in the View menu: `(points, label)`.
 const LINE_WIDTH_CHOICES: [(f32, &str); 3] = [(1.0, "1"), (2.0, "2"), (3.0, "3")];
@@ -125,18 +128,25 @@ fn numeric_input(text: &str) -> String {
 /// One-line summary of a rule for the table column. A disabled rule reads
 /// "Off: " plus what it would do when switched back on.
 pub(crate) fn rule_summary(rule: Option<&Rule>) -> String {
+    rule_summary_in(rule, Lang::current())
+}
+
+/// [`rule_summary`] in an explicit language. The table, the detail panel and
+/// the tray all show this line, so it is translated here rather than at each
+/// of the three call sites.
+pub(crate) fn rule_summary_in(rule: Option<&Rule>, lang: Lang) -> String {
     let Some(r) = rule else {
         return "-".to_string();
     };
     let summary = if r.blocked {
-        "BLOCKED".to_string()
+        Tr::RuleBlocked.text_in(lang).to_string()
     } else {
         let mut parts = Vec::new();
         if let Some(d) = r.down_limit {
-            parts.push(format!("Dn {}", humanize_rate(d)));
+            parts.push(trf!(RateDownShort, lang: lang, rate = humanize_rate(d)));
         }
         if let Some(u) = r.up_limit {
-            parts.push(format!("Up {}", humanize_rate(u)));
+            parts.push(trf!(RateUpShort, lang: lang, rate = humanize_rate(u)));
         }
         if parts.is_empty() {
             return "-".to_string();
@@ -144,7 +154,7 @@ pub(crate) fn rule_summary(rule: Option<&Rule>) -> String {
         parts.join("  ")
     };
     if r.disabled {
-        format!("Off: {summary}")
+        trf!(RuleOff, lang: lang, summary = summary)
     } else {
         summary
     }
@@ -193,13 +203,13 @@ impl TableColumn {
 
     fn label(self) -> &'static str {
         match self {
-            TableColumn::Name => "Process",
-            TableColumn::Flows => "Flows",
-            TableColumn::Down => "Down",
-            TableColumn::Up => "Up",
-            TableColumn::DownTotal => "Total down",
-            TableColumn::UpTotal => "Total up",
-            TableColumn::Rule => "Rule",
+            TableColumn::Name => tr!(ColProcess),
+            TableColumn::Flows => tr!(ColFlows),
+            TableColumn::Down => tr!(ColDown),
+            TableColumn::Up => tr!(ColUp),
+            TableColumn::DownTotal => tr!(ColTotalDown),
+            TableColumn::UpTotal => tr!(ColTotalUp),
+            TableColumn::Rule => tr!(ColRule),
         }
     }
 
@@ -247,8 +257,8 @@ impl TableColumn {
 /// filled area, line width and, for the header plot, its history length.
 /// Returns whether anything changed.
 fn plot_options(ui: &mut egui::Ui, view: &mut View, header: bool) -> bool {
-    let mut changed = ui.checkbox(&mut view.plot_fill, "Filled area").changed();
-    ui.menu_button("Line width", |ui| {
+    let mut changed = ui.checkbox(&mut view.plot_fill, tr!(PlotFill)).changed();
+    ui.menu_button(tr!(PlotLineWidth), |ui| {
         for (width, label) in LINE_WIDTH_CHOICES {
             changed |= ui
                 .radio_value(&mut view.plot_line_width, width, label)
@@ -256,15 +266,26 @@ fn plot_options(ui: &mut egui::Ui, view: &mut View, header: bool) -> bool {
         }
     });
     if header {
-        ui.menu_button("Header plot history", |ui| {
-            for (secs, label) in HISTORY_CHOICES {
+        ui.menu_button(tr!(PlotHistory), |ui| {
+            for (secs, key) in history_choices() {
                 changed |= ui
-                    .radio_value(&mut view.history_secs, secs, label)
+                    .radio_value(&mut view.history_secs, secs, key.text())
                     .changed();
             }
         });
     }
     changed
+}
+
+/// The label for a built-in (non-palette) theme entry, in the current
+/// language. Palette names are proper nouns and are returned unchanged.
+fn builtin_theme_label<'a>(id: &str, label: &'a str) -> &'a str {
+    match id {
+        theme::DEFAULT_ID => tr!(ThemeSystem),
+        "light" => tr!(ThemeLight),
+        "dark" => tr!(ThemeDark),
+        _ => label,
+    }
 }
 
 /// The table columns `view` shows, in display order.
@@ -456,6 +477,13 @@ impl ThrottleApp {
     /// after every change from the Themes menu, the Customise window or an
     /// import.
     fn restyle(&mut self, ctx: &egui::Context) {
+        // The appearance carries the language, so a change from the Customise
+        // window arrives here. The tray menu caches its rendered labels and
+        // would otherwise keep showing the old language until a rule changed.
+        let before = crate::i18n::Lang::current();
+        // The language lives in `Settings`, not in the appearance, so it is
+        // applied here for every restyle rather than inside `appearance::apply`.
+        crate::i18n::apply_stored(&self.settings.language);
         let mut accents = theme::apply(ctx, &self.settings.theme, &self.custom_palettes);
         // Always after `theme::apply`, which resets both stock visuals.
         appearance::apply(ctx, &self.settings.appearance);
@@ -466,6 +494,24 @@ impl ThrottleApp {
         self.accents = accents;
         if icon_changed {
             self.refresh_tray_icon();
+        }
+        // The tray menu caches its rendered labels and tooltip, so a language
+        // change has to rebuild it. Clearing the cache is not enough: with no
+        // rules (the default) the cached list is empty either way, and
+        // `refresh_tray` only rebuilds when the list differs.
+        if crate::i18n::Lang::current() != before {
+            self.tray_rules.clear();
+            self.tray_tooltip.clear();
+            if let Some(tray) = &self.tray {
+                let rules = tray::rules(&self.last_snapshot);
+                tray.set_menu(Some(Box::new(tray::menu(&rules))));
+                self.tray_rules = rules;
+                let tooltip = tray::tooltip(&self.last_snapshot);
+                if let Err(e) = tray.set_tooltip(Some(&tooltip)) {
+                    tracing::warn!("failed to update the tray tooltip: {e}");
+                }
+                self.tray_tooltip = tooltip;
+            }
         }
     }
 
@@ -570,7 +616,7 @@ impl ThrottleApp {
             }
             Err(e) => {
                 tracing::warn!("failed to update the startup task: {e:#}");
-                self.autostart_error = Some(format!("Could not update the startup task: {e:#}"));
+                self.autostart_error = Some(trf!(UpdateAutostartError, error = format!("{e:#}")));
             }
         }
     }
@@ -696,63 +742,63 @@ impl ThrottleApp {
     fn draw_menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("File", |ui| {
-                    if ui.button("Import theme...").clicked() {
+                ui.menu_button(tr!(MenuFile), |ui| {
+                    if ui.button(tr!(MenuFileImportTheme)).clicked() {
                         ui.close();
                         self.import_theme(ui.ctx());
                     }
                     ui.separator();
-                    if ui.button("Open rules file").clicked() {
+                    if ui.button(tr!(MenuFileRules)).clicked() {
                         open_path(&rules::rules_path());
                         ui.close();
                     }
-                    if ui.button("Open log file").clicked() {
+                    if ui.button(tr!(MenuFileLog)).clicked() {
                         open_path(&rules::config_dir().join("throttle.log"));
                         ui.close();
                     }
-                    if ui.button("Open data folder").clicked() {
+                    if ui.button(tr!(MenuFileData)).clicked() {
                         open_path(&rules::config_dir());
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Exit").clicked() {
+                    if ui.button(tr!(MenuFileExit)).clicked() {
                         self.exit(ui.ctx());
                         ui.close();
                     }
                 });
-                ui.menu_button("Settings", |ui| self.draw_settings_menu(ui));
+                ui.menu_button(tr!(MenuSettings), |ui| self.draw_settings_menu(ui));
                 // Menus close on any click by default; this one stays open
                 // so palettes can be cycled through, and its submenus inherit
                 // that. Surprise me and Customise close it explicitly.
                 let stay_open = egui::containers::menu::MenuConfig::new()
                     .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-                egui::containers::menu::MenuButton::new("Themes")
+                egui::containers::menu::MenuButton::new(tr!(MenuThemes))
                     .config(stay_open)
                     .ui(ui, |ui| self.draw_themes_menu(ui));
-                ui.menu_button("View", |ui| self.draw_view_menu(ui));
-                ui.menu_button("Help", |ui| {
-                    if ui.button("Documentation").clicked() {
+                ui.menu_button(tr!(MenuView), |ui| self.draw_view_menu(ui));
+                ui.menu_button(tr!(MenuHelp), |ui| {
+                    if ui.button(tr!(MenuHelpDocs)).clicked() {
                         open_url(ui.ctx(), &format!("{REPO_URL}#readme"));
                         ui.close();
                     }
-                    if ui.button("Report issue").clicked() {
+                    if ui.button(tr!(MenuHelpIssue)).clicked() {
                         open_url(ui.ctx(), &format!("{REPO_URL}/issues/new"));
                         ui.close();
                     }
                     let update_label = match &self.update {
-                        Some(u) => format!("Update available: v{}\u{2026}", u.version),
-                        None => "Check for updates\u{2026}".to_string(),
+                        Some(u) => trf!(MenuHelpUpdate, version = u.version),
+                        None => tr!(MenuHelpCheckUpdate).to_string(),
                     };
                     if ui.button(update_label).clicked() {
                         open_url(ui.ctx(), &format!("{REPO_URL}/releases/latest"));
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("View license").clicked() {
+                    if ui.button(tr!(MenuHelpLicense)).clicked() {
                         open_url(ui.ctx(), &format!("{REPO_URL}/blob/main/LICENSE"));
                         ui.close();
                     }
-                    if ui.button("Third party notices").clicked() {
+                    if ui.button(tr!(MenuHelpNotices)).clicked() {
                         open_url(
                             ui.ctx(),
                             &format!("{REPO_URL}/blob/main/THIRD_PARTY_NOTICES.md"),
@@ -760,11 +806,11 @@ impl ThrottleApp {
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Buy me a coffee").clicked() {
+                    if ui.button(tr!(MenuHelpCoffee)).clicked() {
                         open_url(ui.ctx(), SUPPORT_URL);
                         ui.close();
                     }
-                    if ui.button("About Throttle").clicked() {
+                    if ui.button(tr!(MenuHelpAbout)).clicked() {
                         self.about_open = true;
                         ui.close();
                     }
@@ -777,20 +823,20 @@ impl ThrottleApp {
         let mut changed = false;
         ui.add_enabled_ui(self.tray.is_some(), |ui| {
             changed |= ui
-                .checkbox(&mut self.settings.minimize_to_tray, "Minimise to tray")
-                .on_hover_text("Minimising hides Throttle to the tray instead of the taskbar.")
+                .checkbox(&mut self.settings.minimize_to_tray, tr!(SetMinimizeToTray))
+                .on_hover_text(tr!(SetMinimizeToTrayHint))
                 .changed();
             changed |= ui
-                .checkbox(&mut self.settings.close_to_tray, "Close to tray")
-                .on_hover_text("The X button hides Throttle to the tray. File > Exit still quits.")
+                .checkbox(&mut self.settings.close_to_tray, tr!(SetCloseToTray))
+                .on_hover_text(tr!(SetCloseToTrayHint))
                 .changed();
             changed |= ui
-                .checkbox(&mut self.settings.start_minimized, "Start minimised")
-                .on_hover_text("Open in the tray instead of a window.")
+                .checkbox(&mut self.settings.start_minimized, tr!(SetStartMinimized))
+                .on_hover_text(tr!(SetStartMinimizedHint))
                 .changed();
         })
         .response
-        .on_disabled_hover_text("The system tray is unavailable.");
+        .on_disabled_hover_text(tr!(SetTrayUnavailable));
         if changed {
             self.save_settings();
         }
@@ -800,9 +846,9 @@ impl ThrottleApp {
         let toggled = ui
             .add_enabled(
                 self.autostart.is_some(),
-                egui::Checkbox::new(&mut autostart, "Launch at startup"),
+                egui::Checkbox::new(&mut autostart, tr!(SetAutostart)),
             )
-            .on_hover_text("Start Throttle in the tray when you sign in to Windows.")
+            .on_hover_text(tr!(SetAutostartHint))
             .changed();
         if toggled {
             self.set_autostart(autostart);
@@ -813,15 +859,21 @@ impl ThrottleApp {
     }
 
     fn draw_themes_menu(&mut self, ui: &mut egui::Ui) {
+        // The three non-palette entries; their labels are translated, the
+        // palette names below are proper nouns and stay as they are.
         for (id, label) in theme::BUILTIN {
-            self.theme_row(ui, id, label, None);
+            self.theme_row(ui, id, builtin_theme_label(id, label), None);
         }
         ui.separator();
         type InGroup = fn(&theme::Palette) -> bool;
         let groups: [(&str, InGroup); 3] = [
-            ("Editor", |p| p.source == theme::Source::Editor),
-            ("Dark", |p| p.source == theme::Source::Community && p.dark),
-            ("Light", |p| p.source == theme::Source::Community && !p.dark),
+            (tr!(ThemesEditor), |p| p.source == theme::Source::Editor),
+            (tr!(ThemesDark), |p| {
+                p.source == theme::Source::Community && p.dark
+            }),
+            (tr!(ThemesLight), |p| {
+                p.source == theme::Source::Community && !p.dark
+            }),
         ];
         for (title, in_group) in groups {
             ui.menu_button(title, |ui| {
@@ -831,14 +883,14 @@ impl ThrottleApp {
             });
         }
         if !self.custom_palettes.is_empty() {
-            ui.menu_button("Imported", |ui| self.draw_imported_menu(ui));
+            ui.menu_button(tr!(ThemesImported), |ui| self.draw_imported_menu(ui));
         }
         ui.separator();
-        if ui.button("Surprise me").clicked() {
+        if ui.button(tr!(ThemesSurprise)).clicked() {
             self.surprise_me(ui.ctx());
             ui.close();
         }
-        if ui.button("Customise...").clicked() {
+        if ui.button(tr!(ThemesCustomise)).clicked() {
             self.customise_open = true;
             ui.close();
         }
@@ -853,7 +905,7 @@ impl ThrottleApp {
             self.theme_row(ui, &palette.id, &palette.label, Some(palette));
         }
         ui.separator();
-        ui.menu_button("Remove", |ui| {
+        ui.menu_button(tr!(ThemesRemove), |ui| {
             for palette in &custom {
                 if ui.button(palette.label.as_ref()).clicked() {
                     self.remove_custom_theme(ui.ctx(), &palette.id);
@@ -958,30 +1010,30 @@ impl ThrottleApp {
     fn draw_view_menu(&mut self, ui: &mut egui::Ui) {
         let mut changed = false;
         let view = &mut self.settings.view;
-        ui.menu_button("Columns", |ui| {
+        ui.menu_button(tr!(ViewColumns), |ui| {
             for (show, label) in [
-                (&mut view.show_flows, "Flows"),
-                (&mut view.show_down, "Down"),
-                (&mut view.show_up, "Up"),
-                (&mut view.show_down_total, "Total down"),
-                (&mut view.show_up_total, "Total up"),
-                (&mut view.show_rule, "Rule"),
+                (&mut view.show_flows, tr!(ColFlows)),
+                (&mut view.show_down, tr!(ColDown)),
+                (&mut view.show_up, tr!(ColUp)),
+                (&mut view.show_down_total, tr!(ColTotalDown)),
+                (&mut view.show_up_total, tr!(ColTotalUp)),
+                (&mut view.show_rule, tr!(ColRule)),
             ] {
                 changed |= ui.checkbox(show, label).changed();
             }
         });
-        ui.menu_button("Plot", |ui| {
+        ui.menu_button(tr!(ViewPlot), |ui| {
             changed |= plot_options(ui, view, true);
         });
         ui.separator();
         let on_top_changed = ui
-            .checkbox(&mut view.always_on_top, "Always on top")
+            .checkbox(&mut view.always_on_top, tr!(ViewAlwaysOnTop))
             .changed();
         changed |= on_top_changed;
+        changed |= ui.checkbox(&mut view.compact, tr!(ViewCompact)).changed();
         changed |= ui
-            .checkbox(&mut view.compact, "Compact (hide header plot)")
+            .checkbox(&mut view.show_filter, tr!(ViewFilterBox))
             .changed();
-        changed |= ui.checkbox(&mut view.show_filter, "Filter box").changed();
         if on_top_changed {
             self.send_window_level(ui.ctx());
         }
@@ -995,7 +1047,7 @@ impl ThrottleApp {
     /// plot also offers its history length; the detail plot's is fixed.
     fn plot_context_menu(&mut self, response: &egui::Response, id: &'static str, header: bool) {
         response.context_menu(|ui| {
-            if ui.button("Reset view").clicked() {
+            if ui.button(tr!(PlotResetView)).clicked() {
                 plot::reset_view(ui.ctx(), id);
                 ui.close();
             }
@@ -1012,12 +1064,20 @@ impl ThrottleApp {
             return;
         }
         let mut open = true;
-        let changed = egui::Window::new("Customise")
+        let changed = egui::Window::new(crate::i18n::Tr::CsTitle.text())
+            // The title is translated, and egui keys a window on its title, so
+            // without a fixed id the window is treated as a new one after a
+            // language change and loses its position.
+            .id(egui::Id::new("customise_window"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                appearance::customise_ui(ui, &mut self.settings.appearance)
+                appearance::customise_ui(
+                    ui,
+                    &mut self.settings.appearance,
+                    &mut self.settings.language,
+                )
             })
             .and_then(|r| r.inner)
             .unwrap_or(false);
@@ -1035,16 +1095,17 @@ impl ThrottleApp {
         };
         let mut open = true;
         let mut close = false;
-        egui::Window::new("Import failed")
+        egui::Window::new(tr!(ImportFailedTitle))
+            .id(egui::Id::new("import_error_window"))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label("The colour theme could not be imported.");
+                ui.label(tr!(ImportFailedBody));
                 ui.label(egui::RichText::new(message).color(self.accents.block));
                 ui.add_space(4.0);
-                if ui.button("Close").clicked() {
+                if ui.button(tr!(CommonClose)).clicked() {
                     close = true;
                 }
             });
@@ -1069,7 +1130,7 @@ impl ThrottleApp {
                 std::process::Command::new(&exe)
                     .args(["--wait-pid", &std::process::id().to_string()])
                     .spawn()
-                    .map_err(|e| format!("could not start the new version: {e}"))
+                    .map_err(|e| trf!(UpdateSpawnError, error = e))
             });
             self.update_install = match relaunched {
                 Ok(_) => {
@@ -1093,26 +1154,27 @@ impl ThrottleApp {
         egui::Panel::top("update_banner").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(
-                    egui::RichText::new(format!(
-                        "Throttle v{} is available (you have v{APP_VERSION}).",
-                        update.version
+                    egui::RichText::new(trf!(
+                        UpdateAvailable,
+                        version = update.version,
+                        current = APP_VERSION
                     ))
                     .strong(),
                 );
                 if let UpdateInstall::Running(_) = self.update_install {
                     ui.spinner();
-                    ui.label("Downloading update\u{2026}");
+                    ui.label(tr!(UpdateDownloading));
                     return;
                 }
                 if let UpdateInstall::Failed(e) = &self.update_install {
                     ui.label(
-                        egui::RichText::new(format!("Update failed: {e}"))
+                        egui::RichText::new(trf!(UpdateFailed, error = e))
                             .color(self.accents.block),
                     );
                 }
                 match &update.asset_url {
                     Some(asset_url) => {
-                        if ui.button("Update and restart").clicked() {
+                        if ui.button(tr!(UpdateInstall)).clicked() {
                             let (tx, rx) = crossbeam_channel::bounded(1);
                             let asset_url = asset_url.clone();
                             std::thread::spawn(move || {
@@ -1122,17 +1184,17 @@ impl ThrottleApp {
                             });
                             self.update_install = UpdateInstall::Running(rx);
                         }
-                        if ui.button("Release notes").clicked() {
+                        if ui.button(tr!(UpdateNotes)).clicked() {
                             open_url(ui.ctx(), &release_page);
                         }
                     }
                     None => {
-                        if ui.button("Download").clicked() {
+                        if ui.button(tr!(UpdateDownload)).clicked() {
                             open_url(ui.ctx(), &release_page);
                         }
                     }
                 }
-                if ui.button("Dismiss").clicked() {
+                if ui.button(tr!(CommonDismiss)).clicked() {
                     self.update_dismissed = true;
                 }
             });
@@ -1144,7 +1206,8 @@ impl ThrottleApp {
             return;
         }
         let mut open = true;
-        egui::Window::new("About Throttle")
+        egui::Window::new(tr!(AboutTitle))
+            .id(egui::Id::new("about_window"))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
@@ -1153,23 +1216,25 @@ impl ThrottleApp {
                 ui.vertical_centered(|ui| {
                     ui.add_space(6.0);
                     ui.heading("Throttle");
-                    ui.label(egui::RichText::new(format!("Version {APP_VERSION}")).strong());
+                    ui.label(
+                        egui::RichText::new(trf!(AboutVersion, version = APP_VERSION)).strong(),
+                    );
                     ui.add_space(4.0);
                     ui.label(env!("CARGO_PKG_DESCRIPTION"));
                     ui.add_space(8.0);
                 });
                 ui.separator();
                 egui::Grid::new("about_grid").num_columns(2).show(ui, |ui| {
-                    ui.label("Packet driver");
-                    ui.label(format!("WinDivert {WINDIVERT_VERSION}"));
+                    ui.label(tr!(AboutDriver));
+                    ui.label(trf!(AboutDriverVersion, version = WINDIVERT_VERSION));
                     ui.end_row();
-                    ui.label("UI toolkit");
+                    ui.label(tr!(AboutToolkit));
                     ui.label("egui / eframe");
                     ui.end_row();
-                    ui.label("License");
+                    ui.label(tr!(AboutLicense));
                     ui.label(env!("CARGO_PKG_LICENSE"));
                     ui.end_row();
-                    ui.label("Data folder");
+                    ui.label(tr!(AboutDataFolder));
                     ui.label(
                         egui::RichText::new(rules::config_dir().display().to_string())
                             .weak()
@@ -1180,16 +1245,12 @@ impl ThrottleApp {
                 ui.separator();
                 ui.horizontal(|ui| {
                     ui.hyperlink_to("GitHub", REPO_URL);
-                    ui.hyperlink_to("Releases", format!("{REPO_URL}/releases"));
-                    ui.hyperlink_to("Report issue", format!("{REPO_URL}/issues"));
-                    ui.hyperlink_to("Buy me a coffee", SUPPORT_URL);
+                    ui.hyperlink_to(tr!(MenuHelpReleases), format!("{REPO_URL}/releases"));
+                    ui.hyperlink_to(tr!(MenuHelpIssue), format!("{REPO_URL}/issues"));
+                    ui.hyperlink_to(tr!(MenuHelpCoffee), SUPPORT_URL);
                 });
                 ui.add_space(4.0);
-                ui.label(
-                    egui::RichText::new("Copyright \u{a9} 2026 Francesco Gruosso")
-                        .weak()
-                        .small(),
-                );
+                ui.label(egui::RichText::new(tr!(AboutCopyright)).weak().small());
             });
         self.about_open = open;
     }
@@ -1210,20 +1271,23 @@ impl ThrottleApp {
             ui.separator();
             ui.label(
                 self.numeric(
-                    egui::RichText::new(format!("Down {}", humanize_rate(snap.total_down_rate)))
-                        .color(self.accents.down)
-                        .strong(),
+                    egui::RichText::new(trf!(
+                        TotalDown,
+                        rate = humanize_rate(snap.total_down_rate)
+                    ))
+                    .color(self.accents.down)
+                    .strong(),
                 ),
             );
             ui.label(
                 self.numeric(
-                    egui::RichText::new(format!("Up {}", humanize_rate(snap.total_up_rate)))
+                    egui::RichText::new(trf!(TotalUp, rate = humanize_rate(snap.total_up_rate)))
                         .color(self.accents.up)
                         .strong(),
                 ),
             );
             ui.separator();
-            ui.label(format!("{} processes", snap.processes.len()));
+            ui.label(trf!(ProcessCount, count = snap.processes.len()));
             if let Some(text) = self.total_plot_hint.text() {
                 ui.separator();
                 ui.weak(text);
@@ -1260,13 +1324,13 @@ impl ThrottleApp {
                     let view = &self.settings.view;
                     pui.line(plot::plot_line(
                         view,
-                        "Down",
+                        tr!(ColDown),
                         &self.total_down_hist,
                         self.accents.down,
                     ));
                     pui.line(plot::plot_line(
                         view,
-                        "Up",
+                        tr!(ColUp),
                         &self.total_up_hist,
                         self.accents.up,
                     ));
@@ -1294,11 +1358,7 @@ impl ThrottleApp {
                 let Some(stats) = stats else {
                     ui.add_space(12.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(
-                            egui::RichText::new("Select a process to see details")
-                                .weak()
-                                .italics(),
-                        );
+                        ui.label(egui::RichText::new(tr!(DetailEmpty)).weak().italics());
                     });
                     return;
                 };
@@ -1309,38 +1369,38 @@ impl ThrottleApp {
                 egui::Grid::new("detail_grid")
                     .num_columns(2)
                     .show(ui, |ui| {
-                        ui.label("PID");
+                        ui.label(tr!(DetailPid));
                         ui.label(stats.pid.to_string());
                         ui.end_row();
-                        ui.label("Flows");
+                        ui.label(tr!(DetailFlows));
                         ui.label(stats.flow_count.to_string());
                         ui.end_row();
-                        ui.label("Download");
+                        ui.label(tr!(DetailDownload));
                         ui.label(
                             egui::RichText::new(humanize_rate(stats.down_rate))
                                 .color(self.accents.down),
                         );
                         ui.end_row();
-                        ui.label("Upload");
+                        ui.label(tr!(DetailUpload));
                         ui.label(
                             egui::RichText::new(humanize_rate(stats.up_rate))
                                 .color(self.accents.up),
                         );
                         ui.end_row();
-                        ui.label("Total down");
+                        ui.label(tr!(DetailTotalDown));
                         ui.label(humanize_bytes(stats.down_total));
                         ui.end_row();
-                        ui.label("Total up");
+                        ui.label(tr!(DetailTotalUp));
                         ui.label(humanize_bytes(stats.up_total));
                         ui.end_row();
-                        ui.label("Rule");
+                        ui.label(tr!(DetailRule));
                         ui.label(rule_summary(snap.rules.get(&key)));
                         ui.end_row();
                     });
 
                 ui.separator();
                 ui.horizontal(|ui| {
-                    ui.label("History (per second)");
+                    ui.label(tr!(DetailHistory));
                     // Truncated: a side panel grows to fit its content, and
                     // the hint must not widen it whenever the plot is hovered.
                     if let Some(text) = self.detail_plot_hint.text() {
@@ -1354,8 +1414,13 @@ impl ThrottleApp {
                     .height(160.0)
                     .show(ui, |pui| {
                         let view = &self.settings.view;
-                        pui.line(plot::plot_line(view, "Down", &down, self.accents.down));
-                        pui.line(plot::plot_line(view, "Up", &up, self.accents.up));
+                        pui.line(plot::plot_line(
+                            view,
+                            tr!(ColDown),
+                            &down,
+                            self.accents.down,
+                        ));
+                        pui.line(plot::plot_line(view, tr!(ColUp), &up, self.accents.up));
                         plot::plot_navigation(pui);
                         pui.auto_bounds()
                     });
@@ -1392,8 +1457,8 @@ impl ThrottleApp {
             if let Some(folder) = folder {
                 let side = text.height().clamp(24.0, FOLDER_BUTTON_WIDTH);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let response =
-                        folder_button(ui, side).on_hover_text(format!("Open {}", folder.display()));
+                    let response = folder_button(ui, side)
+                        .on_hover_text(trf!(OpenFolder, folder = folder.display()));
                     if response.clicked() {
                         open_path(folder);
                     }
@@ -1533,7 +1598,7 @@ impl ThrottleApp {
             let response = ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
                     .id(id)
-                    .hint_text("Filter processes (Ctrl+F)")
+                    .hint_text(tr!(FilterPlaceholder))
                     .margin(egui::Margin::symmetric(8, 5))
                     .desired_width(220.0),
             );
@@ -1541,22 +1606,22 @@ impl ThrottleApp {
                 self.focus_filter = false;
                 response.request_focus();
             }
-            if !self.filter.is_empty() && ui.small_button("Clear").clicked() {
+            if !self.filter.is_empty() && ui.small_button(tr!(FilterClear)).clicked() {
                 self.filter.clear();
             }
             // Framed in every state: an unframed idle chip grows by its
             // stroke on hover and shifts the row by a pixel.
             let active = self.settings.table.active_only;
             if ui
-                .add(egui::Button::selectable(active, "Active").frame_when_inactive(true))
-                .on_hover_text("Only processes moving data right now")
+                .add(egui::Button::selectable(active, tr!(FilterActive)).frame_when_inactive(true))
+                .on_hover_text(tr!(FilterActiveHint))
                 .clicked()
             {
                 self.settings.table.active_only = !active;
                 self.save_settings();
             }
             if shown != total {
-                ui.weak(format!("{shown} of {total}"));
+                ui.weak(trf!(FilterCount, shown = shown, total = total));
             }
         });
         ui.add_space(2.0);
@@ -1668,29 +1733,19 @@ impl ThrottleApp {
             // The "Unknown" row is not a process but the traffic we failed to
             // attribute, so it gets no rule actions.
             if !is_shapable(key) {
-                ui.label(
-                    egui::RichText::new("Unattributed traffic cannot be limited")
-                        .weak()
-                        .italics(),
-                );
+                ui.label(egui::RichText::new(tr!(CtxUnattributed)).weak().italics());
                 return;
             }
             // System is shapable, but covers more than people expect.
             if is_system(key) {
-                ui.label(
-                    egui::RichText::new(
-                        "Kernel traffic: includes VPN tunnels, network shares and Windows Update",
-                    )
-                    .weak()
-                    .small(),
-                );
+                ui.label(egui::RichText::new(tr!(CtxSystemWarning)).weak().small());
                 ui.separator();
             }
-            if ui.button("Set download limit\u{2026}").clicked() {
+            if ui.button(tr!(CtxSetDownLimit)).clicked() {
                 self.open_limit_modal(key, name, Direction::Down);
                 ui.close();
             }
-            if ui.button("Set upload limit\u{2026}").clicked() {
+            if ui.button(tr!(CtxSetUpLimit)).clicked() {
                 self.open_limit_modal(key, name, Direction::Up);
                 ui.close();
             }
@@ -1702,11 +1757,11 @@ impl ThrottleApp {
                 .map(|r| r.blocked)
                 .unwrap_or(false);
             if blocked {
-                if ui.button("Unblock").clicked() {
+                if ui.button(tr!(CtxUnblock)).clicked() {
                     self.set_blocked(key, false);
                     ui.close();
                 }
-            } else if ui.button("Block").clicked() {
+            } else if ui.button(tr!(CtxBlock)).clicked() {
                 self.set_blocked(key, true);
                 ui.close();
             }
@@ -1716,31 +1771,31 @@ impl ThrottleApp {
                 .as_ref()
                 .is_some_and(|w| w.exe_path == key)
             {
-                if ui.button("Edit power action\u{2026}").clicked() {
+                if ui.button(tr!(CtxEditPower)).clicked() {
                     self.open_finish_modal(key, name);
                     ui.close();
                 }
-                if ui.button("Cancel power action").clicked() {
+                if ui.button(tr!(CtxCancelPower)).clicked() {
                     self.finish_watch = None;
                     ui.close();
                 }
-            } else if ui.button("When transfer finishes\u{2026}").clicked() {
+            } else if ui.button(tr!(CtxWhenFinished)).clicked() {
                 self.open_finish_modal(key, name);
                 ui.close();
             }
             ui.separator();
             if let Some(rule) = self.last_snapshot.rules.get(key) {
                 let (label, disable) = if rule.disabled {
-                    ("Enable rule", false)
+                    (tr!(CtxEnableRule), false)
                 } else {
-                    ("Disable rule", true)
+                    (tr!(CtxDisableRule), true)
                 };
                 if ui.button(label).clicked() {
                     self.set_rule_disabled(key, disable);
                     ui.close();
                 }
             }
-            if ui.button("Remove rule").clicked() {
+            if ui.button(tr!(CtxRemoveRule)).clicked() {
                 let _ = self.cmd_tx.send(Command::RemoveRule(key.to_string()));
                 ui.close();
             }
@@ -1789,22 +1844,20 @@ impl ThrottleApp {
         let mut start = false;
         let mut cancel = false;
 
-        egui::Window::new("When transfer finishes")
+        egui::Window::new(tr!(FinishTitle))
+            .id(egui::Id::new("finish_modal_window"))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(format!("Process: {}", modal.name));
-                    pill(ui, "Experimental").on_hover_text(
-                        "New and lightly tested. A long connection outage can look like a \
-                         finished transfer.",
-                    );
+                    ui.label(trf!(FinishProcess, name = modal.name));
+                    pill(ui, tr!(FinishExperimental)).on_hover_text(tr!(FinishExperimentalHint));
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.label("Action");
+                    ui.label(tr!(FinishAction));
                     egui::ComboBox::from_id_salt("finish-action")
                         .selected_text(modal.action.label())
                         .show_ui(ui, |ui| {
@@ -1815,7 +1868,7 @@ impl ThrottleApp {
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Watch");
+                    ui.label(tr!(FinishWatch));
                     egui::ComboBox::from_id_salt("finish-transfer")
                         .selected_text(modal.transfer.label())
                         .show_ui(ui, |ui| {
@@ -1825,13 +1878,10 @@ impl ThrottleApp {
                             }
                         })
                         .response
-                        .on_hover_text(
-                            "Upload never goes quiet for a client that keeps seeding, so the \
-                             action would never run.",
-                        );
+                        .on_hover_text(tr!(FinishWatchUploadHint));
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Finished when it stays below");
+                    ui.label(tr!(FinishThreshold));
                     let spacing = ui.spacing();
                     let button_height = spacing.interact_size.y.max(
                         ui.text_style_height(&egui::TextStyle::Button)
@@ -1856,31 +1906,23 @@ impl ThrottleApp {
                         });
                 });
                 ui.horizontal(|ui| {
-                    ui.label("for");
+                    ui.label(tr!(FinishFor));
                     ui.add(egui::DragValue::new(&mut modal.quiet_mins).range(1..=240));
                     ui.label(if modal.quiet_mins == 1 {
-                        "minute"
+                        tr!(FinishMinute)
                     } else {
-                        "minutes"
+                        tr!(FinishMinutes)
                     });
                 });
                 if modal.action == PowerAction::Shutdown {
-                    ui.checkbox(&mut modal.force, "Force apps to close")
-                        .on_hover_text(
-                            "Without this, an app with unsaved work can hold the shutdown up. \
-                             With it, that work is lost.",
-                        );
+                    ui.checkbox(&mut modal.force, tr!(FinishForce))
+                        .on_hover_text(tr!(FinishForceHint));
                 }
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(format!(
-                        "Watching starts once the process has stayed above that rate for \
-                         {} seconds. The bar at the top shows the time left and a Cancel \
-                         button, and Throttle comes back on screen near the end.",
-                        finish_watch::ARM_SAMPLES
-                    ))
-                    .weak()
-                    .small(),
+                    egui::RichText::new(trf!(FinishHowItWorks, secs = finish_watch::ARM_SAMPLES))
+                        .weak()
+                        .small(),
                 );
                 if let Some(other) = self
                     .finish_watch
@@ -1888,7 +1930,7 @@ impl ThrottleApp {
                     .filter(|w| w.exe_path != modal.exe_path)
                 {
                     ui.label(
-                        egui::RichText::new(format!("Replaces the watch on {}.", other.name))
+                        egui::RichText::new(trf!(FinishReplaces, name = other.name))
                             .weak()
                             .small(),
                     );
@@ -1903,12 +1945,16 @@ impl ThrottleApp {
                         .as_ref()
                         .is_some_and(|w| w.exe_path == modal.exe_path);
                     if ui
-                        .button(if editing { "Update" } else { "Start" })
+                        .button(if editing {
+                            tr!(FinishUpdate)
+                        } else {
+                            tr!(FinishStart)
+                        })
                         .clicked()
                     {
                         start = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr!(CommonCancel)).clicked() {
                         cancel = true;
                     }
                 });
@@ -1928,7 +1974,7 @@ impl ThrottleApp {
                 // Zero would make every sample count as downloading.
                 .filter(|&bps| bps > 0);
             let Some(threshold) = threshold else {
-                modal.error = Some("Enter a rate above zero, e.g. 100".to_string());
+                modal.error = Some(tr!(FinishThresholdError).to_string());
                 self.finish_modal = Some(modal);
                 return;
             };
@@ -1966,22 +2012,46 @@ impl ThrottleApp {
             ui.horizontal(|ui| {
                 if let Some(e) = &self.finish_error {
                     ui.label(
-                        egui::RichText::new(format!("Power action failed: {e}"))
+                        egui::RichText::new(trf!(FinishFailed, error = e))
                             .color(self.accents.block),
                     );
-                    dismiss = ui.button("Dismiss").clicked();
+                    dismiss = ui.button(tr!(CommonDismiss)).clicked();
                     return;
                 }
                 let Some(watch) = &self.finish_watch else {
                     return;
                 };
-                let text = egui::RichText::new(format!(
-                    "{} when {} finishes {}: {}",
-                    watch.config.action.label(),
-                    watch.name,
-                    watch.config.transfer.gerund(),
-                    watch.status(now)
-                ))
+                // One full sentence per direction: the gerund is inside the
+                // sentence and a language may need to inflect it.
+                let status = watch.status(now);
+                let action = watch.config.action.label();
+                let name = &watch.name;
+                let text = egui::RichText::new(match watch.config.transfer {
+                    Transfer::Download => {
+                        trf!(
+                            FinishBannerDownload,
+                            action = action,
+                            name = name,
+                            status = status
+                        )
+                    }
+                    Transfer::Upload => {
+                        trf!(
+                            FinishBannerUpload,
+                            action = action,
+                            name = name,
+                            status = status
+                        )
+                    }
+                    Transfer::Both => {
+                        trf!(
+                            FinishBannerBoth,
+                            action = action,
+                            name = name,
+                            status = status
+                        )
+                    }
+                })
                 .strong();
                 let counting = watch.countdown_left(now).is_some();
                 ui.label(if counting {
@@ -1989,13 +2059,13 @@ impl ThrottleApp {
                 } else {
                     text
                 });
-                ui.weak(format!(
-                    "(below {} for {} min)",
-                    humanize_rate(watch.config.threshold),
-                    watch.config.quiet.as_secs() / 60
+                ui.weak(trf!(
+                    FinishBannerDetail,
+                    rate = humanize_rate(watch.config.threshold),
+                    minutes = watch.config.quiet.as_secs() / 60
                 ));
-                edit = ui.button("Edit").clicked();
-                cancel = ui.button("Cancel").clicked();
+                edit = ui.button(tr!(CommonEdit)).clicked();
+                cancel = ui.button(tr!(CommonCancel)).clicked();
             });
         });
         if edit && let Some(watch) = &self.finish_watch {
@@ -2037,27 +2107,25 @@ impl ThrottleApp {
             return;
         };
 
-        let dir_label = match modal.direction {
-            Direction::Down => "download",
-            Direction::Up => "upload",
-        };
-
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
 
-        egui::Window::new(format!("Set {dir_label} limit"))
+        // One full sentence per direction: the direction sits inside the
+        // sentence, and a language may need to inflect it.
+        let title = match modal.direction {
+            Direction::Down => tr!(LimitTitleDownload),
+            Direction::Up => tr!(LimitTitleUpload),
+        };
+        egui::Window::new(title)
+            .id(egui::Id::new("limit_modal_window"))
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.label(format!("Process: {}", modal.name));
-                ui.label(
-                    egui::RichText::new("Leave empty for unlimited.")
-                        .weak()
-                        .small(),
-                );
+                ui.label(trf!(LimitProcess, name = modal.name));
+                ui.label(egui::RichText::new(tr!(LimitHint)).weak().small());
                 ui.horizontal(|ui| {
                     // As tall as the unit box beside it, which is a button:
                     // the interact height, or its text plus padding if taller.
@@ -2071,7 +2139,7 @@ impl ThrottleApp {
                             .desired_width(80.0)
                             .min_size(egui::vec2(0.0, button_height))
                             .vertical_align(egui::Align::Center)
-                            .hint_text("e.g. 2"),
+                            .hint_text(tr!(LimitPlaceholder)),
                     );
                     if resp.changed() {
                         modal.value = numeric_input(&modal.value);
@@ -2093,10 +2161,10 @@ impl ThrottleApp {
                 }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
+                    if ui.button(tr!(CommonApply)).clicked() {
                         apply = true;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(tr!(CommonCancel)).clicked() {
                         cancel = true;
                     }
                 });
@@ -2116,7 +2184,7 @@ impl ThrottleApp {
                         Some((v * modal.unit.multiplier()) as u64)
                     }
                     _ => {
-                        modal.error = Some("Enter a plain number, e.g. 2 or 0.5".to_string());
+                        modal.error = Some(tr!(LimitBadNumber).to_string());
                         self.limit_modal = Some(modal);
                         return;
                     }
@@ -2490,7 +2558,14 @@ pub struct ErrorApp {
 }
 
 impl ErrorApp {
-    pub fn new(message: String) -> Self {
+    /// Build the window, installing the CJK face first.
+    ///
+    /// `ThrottleApp::new` gets the font stack from `appearance::apply`; this
+    /// window has no appearance to apply, and it is the one screen a user may
+    /// have to read and act on while the app is broken. Without the font its
+    /// Chinese text would be a wall of tofu boxes.
+    pub fn new(ctx: &eframe::egui::Context, message: String) -> Self {
+        crate::i18n::install_cjk(ctx);
         Self { message }
     }
 }
@@ -2500,17 +2575,14 @@ impl eframe::App for ErrorApp {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_space(16.0);
             ui.vertical_centered(|ui| {
-                ui.heading("Throttle could not start");
+                ui.heading(tr!(ErrorTitle));
             });
             ui.add_space(12.0);
-            ui.label(
-                "Throttle could not open WinDivert, the network driver it uses to \
-                 measure and limit traffic. The details below say why.",
-            );
+            ui.label(tr!(ErrorBody));
             ui.add_space(8.0);
             ui.separator();
             ui.add_space(8.0);
-            ui.label(egui::RichText::new("Details:").strong());
+            ui.label(egui::RichText::new(tr!(ErrorDetails)).strong());
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.label(
                     egui::RichText::new(&self.message)
@@ -2521,10 +2593,10 @@ impl eframe::App for ErrorApp {
             ui.add_space(12.0);
             ui.separator();
             ui.horizontal(|ui| {
-                if ui.button("Copy details").clicked() {
+                if ui.button(tr!(ErrorCopy)).clicked() {
                     ui.ctx().copy_text(self.message.clone());
                 }
-                if ui.button("Close").clicked() {
+                if ui.button(tr!(CommonClose)).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             });
@@ -2536,10 +2608,43 @@ impl eframe::App for ErrorApp {
 mod tests {
     use super::*;
 
+    /// The error window has to render Chinese: it is the screen shown when the
+    /// backend will not start, and it now reports in the UI language. It builds
+    /// its own context (there is no `Appearance` to apply), so this guards the
+    /// font installation it does itself.
+    #[test]
+    fn the_error_window_can_render_chinese() {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+
+        let _app = ErrorApp::new(&ctx, "test".to_string());
+
+        // `set_fonts` is queued, so one pass applies it.
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+        output.textures_delta.clear();
+
+        let font = egui::FontId::new(20.0, eframe::egui::FontFamily::Proportional);
+        let measured = ctx.fonts_mut(|f| {
+            f.layout_no_wrap("无法启动".to_owned(), font, egui::Color32::WHITE)
+                .size()
+                .x
+        });
+        // Four CJK characters at 20 points are four ems wide.
+        assert!(
+            (measured - 80.0).abs() < 0.5,
+            "the error window would show tofu boxes: {measured} points"
+        );
+    }
+
     #[test]
     fn default_history_matches_view_default() {
         assert_eq!(View::default().history_secs, TOTAL_HISTORY_LEN);
-        assert!(HISTORY_CHOICES.iter().any(|(s, _)| *s == TOTAL_HISTORY_LEN));
+        assert!(
+            history_choices()
+                .iter()
+                .any(|(s, _)| *s == TOTAL_HISTORY_LEN)
+        );
         let width = View::default().plot_line_width;
         assert!(LINE_WIDTH_CHOICES.iter().any(|(w, _)| *w == width));
     }
@@ -2590,18 +2695,22 @@ mod tests {
             blocked: false,
             disabled: true,
         };
-        assert_eq!(rule_summary(Some(&rule)), "Off: Dn 2.00 MB/s");
+        // The English wording is asserted explicitly: the summary is shown by
+        // the table, the detail panel and the tray, and its exact form is part
+        // of what those three agree on.
+        assert_eq!(rule_summary_in(Some(&rule), Lang::En), "Off: Dn 2.00 MB/s");
         let active = Rule {
             disabled: false,
             ..rule.clone()
         };
-        assert_eq!(rule_summary(Some(&active)), "Dn 2.00 MB/s");
+        assert_eq!(rule_summary_in(Some(&active), Lang::En), "Dn 2.00 MB/s");
         let blocked = Rule {
             blocked: true,
             ..rule
         };
-        assert_eq!(rule_summary(Some(&blocked)), "Off: BLOCKED");
-        assert_eq!(rule_summary(None), "-");
+        assert_eq!(rule_summary_in(Some(&blocked), Lang::En), "Off: BLOCKED");
+        assert_eq!(rule_summary_in(None, Lang::En), "-");
+        assert_eq!(rule_summary_in(None, Lang::ZhCn), "-");
     }
 
     #[test]
