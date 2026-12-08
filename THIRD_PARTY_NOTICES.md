@@ -1,5 +1,16 @@
 # Third party notices
 
+## Noto Sans SC (bundled interface font)
+
+`assets/fonts/NotoSansSC-Regular.otf` is a subset of Noto Sans SC
+(GB2312 plus Latin and common punctuation), embedded in the executable so the
+Chinese interface renders. Noto Sans SC is Copyright 2014-2025 Adobe
+(http://www.adobe.com/), with Reserved Font Name 'Source', distributed under
+the SIL Open Font License, Version 1.1. The full licence text ships next to
+the font as `assets/fonts/OFL.txt`, and the upstream project is
+<https://github.com/notofonts/noto-cjk>.
+
+
 Throttle's optional colour themes (the named palettes in the Themes menu) use
 colour values taken from the theme files listed below. Only colour values are
 used; no other part of these projects is included. Each source is distributed

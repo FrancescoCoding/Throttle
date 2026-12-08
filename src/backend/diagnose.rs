@@ -17,6 +17,8 @@
 use std::path::{Path, PathBuf};
 
 use windivert::error::{WinDivertError, WinDivertOpenError};
+
+use crate::i18n::{Lang, Tr, trf};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Registry::{
@@ -33,6 +35,19 @@ const ERROR_DRIVER_BLOCKED: i32 = 1275;
 /// Build the full report for a failed open: what went wrong, what to do about
 /// it, and the facts someone helping (an IT team, an issue report) will ask for.
 pub fn open_failure(err: &WinDivertError) -> String {
+    let localized = open_failure_in(err, Lang::current());
+    if Lang::current() == Lang::En {
+        return localized;
+    }
+    // The same report in English follows the translated one. This text is what
+    // the window shows *and* what "Copy details" and `throttle.log` carry, and
+    // those two end up in issue reports where the reader may not read the
+    // interface language.
+    format!("{localized}\n\n---\n\n{}", open_failure_in(err, Lang::En))
+}
+
+/// [`open_failure`] in an explicit language.
+pub fn open_failure_in(err: &WinDivertError, lang: Lang) -> String {
     let dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
@@ -50,6 +65,7 @@ pub fn open_failure(err: &WinDivertError) -> String {
         present(DLL_FILE),
         dir.as_deref(),
         registered.as_ref(),
+        lang,
     )
 }
 
@@ -77,26 +93,41 @@ fn report(
     dll_present: Option<bool>,
     dir: Option<&Path>,
     registered: Option<&Registered>,
+    lang: Lang,
 ) -> String {
     let folder = dir
         .map(|d| d.display().to_string())
-        .unwrap_or_else(|| "unknown".to_string());
+        .unwrap_or_else(|| Tr::DiagUnknown.text_in(lang).to_string());
     let registered_line = match registered {
-        Some(r) => format!("{} ({})", r.path.display(), found(Some(r.exists))),
-        None => "none".to_string(),
+        Some(r) => format!("{} ({})", r.path.display(), found(Some(r.exists), lang)),
+        None => Tr::DiagNone.text_in(lang).to_string(),
     };
+    // The field names are translated; the values (paths, error codes, the two
+    // driver file names) are not, and neither are the shell commands quoted in
+    // the explanation, so they stay copy-pasteable.
     format!(
-        "{}\n\n\
-         WinDivert error: {err:?}\n\
-         Running as Administrator: {}\n\
-         {DRIVER_FILE}: {}\n\
-         {DLL_FILE}: {}\n\
-         Folder: {folder}\n\
-         Registered driver: {registered_line}",
-        explain(err, elevated, driver_present, registered),
-        yes_no(elevated),
-        found(driver_present),
-        found(dll_present),
+        "{}\n\n{}\n{}\n{}\n{}\n{}\n{}",
+        explain(err, elevated, driver_present, registered, lang),
+        trf!(DiagFieldError, lang: lang, error = format!("{err:?}")),
+        trf!(
+            DiagFieldElevated,
+            lang: lang,
+            value = yes_no(elevated, lang)
+        ),
+        trf!(
+            DiagFieldDriverFile,
+            lang: lang,
+            file = DRIVER_FILE,
+            value = found(driver_present, lang)
+        ),
+        trf!(
+            DiagFieldDriverFile,
+            lang: lang,
+            file = DLL_FILE,
+            value = found(dll_present, lang)
+        ),
+        trf!(DiagFieldFolder, lang: lang, value = folder),
+        trf!(DiagFieldRegistered, lang: lang, value = registered_line),
     )
 }
 
@@ -108,41 +139,31 @@ fn explain(
     elevated: Option<bool>,
     driver_present: Option<bool>,
     registered: Option<&Registered>,
+    lang: Lang,
 ) -> String {
     let open = match err {
         WinDivertError::Open(open) => open,
         // The crate maps "driver blocked" to the wrong code (1257), so the
         // real one arrives as a plain OS error.
         WinDivertError::IOError(e) if e.raw_os_error() == Some(ERROR_DRIVER_BLOCKED) => {
-            return format!(
-                "Windows blocked {DRIVER_FILE} from loading. Security software or a \
-                 driver policy on this computer does not allow it, or this is a \
-                 virtual machine that cannot load drivers. Check your antivirus \
-                 history for WinDivert. On a work or managed computer, ask your IT \
-                 team to allow the driver."
-            );
+            return trf!(DiagBlockedDriver, lang: lang, driver = DRIVER_FILE);
         }
-        _ => return format!("Could not open the WinDivert driver: {err}."),
+        _ => {
+            return trf!(DiagOpenFailed, lang: lang, error = err);
+        }
     };
     match open {
-        WinDivertOpenError::AccessDenied if elevated == Some(true) => format!(
-            "Windows denied access to the WinDivert driver even though \
-             Throttle is running as Administrator. On a work or managed computer this \
-             usually means security software or a driver policy is blocking \
-             {DRIVER_FILE}. Check your antivirus history for a blocked or quarantined \
-             file, and ask your IT team to allow the driver."
-        ),
-        WinDivertOpenError::AccessDenied => "Throttle is not running as Administrator. \
-             Right click throttle.exe and choose \"Run as administrator\"."
-            .to_string(),
+        WinDivertOpenError::AccessDenied if elevated == Some(true) => {
+            trf!(DiagAccessDeniedElevated, lang: lang, driver = DRIVER_FILE)
+        }
+        // The quoted command must survive translation untouched: the user
+        // copies it into a Command Prompt.
+        WinDivertOpenError::AccessDenied => Tr::DiagNotElevated.text_in(lang).to_string(),
         WinDivertOpenError::MissingSYS if registered.is_some_and(|r| r.elsewhere && !r.exists) => {
-            format!(
-                "Windows already has a WinDivert driver registered, and it points at a \
-             file that no longer exists: {}. An earlier start of Throttle from another \
-             folder (for example straight from inside the zip), or another program \
-             that uses WinDivert, left it behind. Open a Command Prompt as \
-             administrator, run \"sc delete WinDivert\", then start Throttle again.",
-                registered
+            trf!(
+                DiagStaleRegistration,
+                lang: lang,
+                path = registered
                     .map(|r| r.path.display().to_string())
                     .unwrap_or_default()
             )
@@ -151,49 +172,36 @@ fn explain(
         // is gone a moment later, and StartService fails with "file not
         // found". Deleting the registration does not help, it is recreated
         // and removed again on the next start.
-        WinDivertOpenError::MissingSYS if driver_present == Some(true) => format!(
-            "{DRIVER_FILE} is next to throttle.exe, but Windows could not start the \
-             driver. The usual cause is security software blocking the driver or \
-             removing its registration. Bitdefender is known to do this, and its \
-             folder exceptions do not prevent it. Check your antivirus history for \
-             WinDivert. Also make sure the Throttle folder is on a local disk (not a \
-             network drive or a cloud synced folder), then restart Windows and try \
-             again."
-        ),
-        WinDivertOpenError::MissingSYS => format!(
-            "{DRIVER_FILE} was not found next to throttle.exe. Extract the whole zip \
-             into one folder. If the file disappears again, your antivirus is removing it."
-        ),
-        WinDivertOpenError::InvalidImageHash => format!(
-            "Windows rejected the digital signature of {DRIVER_FILE}. Download Throttle \
-             again in case the file is damaged. A driver signing policy on this \
-             computer can also cause this."
-        ),
-        WinDivertOpenError::IncompatibleVersion => "Another program has already loaded a \
-             different version of the WinDivert driver. Close that program or restart \
-             Windows, then try again."
-            .to_string(),
-        WinDivertOpenError::BaseFilteringEngineDisabled => "The Windows service \"Base \
-             Filtering Engine\" is disabled. Throttle needs it: enable and start it in \
-             services.msc, then try again."
-            .to_string(),
-        other => format!("Could not open the WinDivert driver: {other}."),
+        WinDivertOpenError::MissingSYS if driver_present == Some(true) => {
+            trf!(DiagDriverPresent, lang: lang, driver = DRIVER_FILE)
+        }
+        WinDivertOpenError::MissingSYS => trf!(DiagDriverMissing, lang: lang, driver = DRIVER_FILE),
+        WinDivertOpenError::InvalidImageHash => {
+            trf!(DiagBadSignature, lang: lang, driver = DRIVER_FILE)
+        }
+        WinDivertOpenError::IncompatibleVersion => {
+            Tr::DiagVersionConflict.text_in(lang).to_string()
+        }
+        WinDivertOpenError::BaseFilteringEngineDisabled => {
+            Tr::DiagBfeDisabled.text_in(lang).to_string()
+        }
+        other => trf!(DiagOpenFailed, lang: lang, error = other),
     }
 }
 
-fn yes_no(value: Option<bool>) -> &'static str {
+fn yes_no(value: Option<bool>, lang: Lang) -> &'static str {
     match value {
-        Some(true) => "yes",
-        Some(false) => "no",
-        None => "unknown",
+        Some(true) => Tr::DiagYes.text_in(lang),
+        Some(false) => Tr::DiagNo.text_in(lang),
+        None => Tr::DiagUnknown.text_in(lang),
     }
 }
 
-fn found(value: Option<bool>) -> &'static str {
+fn found(value: Option<bool>, lang: Lang) -> &'static str {
     match value {
-        Some(true) => "found",
-        Some(false) => "missing",
-        None => "unknown",
+        Some(true) => Tr::DiagFound.text_in(lang),
+        Some(false) => Tr::DiagMissing.text_in(lang),
+        None => Tr::DiagUnknown.text_in(lang),
     }
 }
 
@@ -254,13 +262,18 @@ fn is_elevated() -> Option<bool> {
 mod tests {
     use super::*;
 
+    /// The report is shown in the language the UI is in, so the tests pin
+    /// English and assert on its wording; a translation that broke a sentence
+    /// would otherwise pass unnoticed.
+    const EN: Lang = Lang::En;
+
     fn denied() -> WinDivertError {
         WinDivertError::Open(WinDivertOpenError::AccessDenied)
     }
 
     #[test]
     fn access_denied_while_elevated_blames_a_block_not_the_user() {
-        let text = explain(&denied(), Some(true), Some(true), None);
+        let text = explain(&denied(), Some(true), Some(true), None, EN);
         assert!(text.contains("even though"));
         assert!(text.contains("IT team"));
         assert!(!text.contains("is not running as Administrator"));
@@ -269,7 +282,7 @@ mod tests {
     #[test]
     fn access_denied_without_elevation_asks_for_administrator() {
         for elevated in [Some(false), None] {
-            let text = explain(&denied(), elevated, Some(true), None);
+            let text = explain(&denied(), elevated, Some(true), None, EN);
             assert!(text.contains("is not running as Administrator"));
         }
     }
@@ -283,6 +296,7 @@ mod tests {
             Some(true),
             Some(Path::new(r"C:\Apps\Throttle")),
             None,
+            EN,
         );
         assert!(text.contains("WinDivert error: Open(AccessDenied)"));
         assert!(text.contains("Running as Administrator: yes"));
@@ -298,13 +312,13 @@ mod tests {
 
     #[test]
     fn missing_driver_file_asks_to_extract_the_zip() {
-        let text = explain(&missing_sys(), Some(true), Some(false), None);
+        let text = explain(&missing_sys(), Some(true), Some(false), None, EN);
         assert!(text.contains("was not found next to throttle.exe"));
     }
 
     #[test]
     fn file_not_found_with_the_file_present_does_not_claim_it_is_missing() {
-        let text = explain(&missing_sys(), Some(true), Some(true), None);
+        let text = explain(&missing_sys(), Some(true), Some(true), None, EN);
         assert!(text.contains("is next to throttle.exe"));
         assert!(!text.contains("was not found"));
         // Deleting the registration does not fix a blocked driver.
@@ -315,7 +329,7 @@ mod tests {
     #[test]
     fn driver_blocked_code_is_explained() {
         let err = WinDivertError::IOError(std::io::Error::from_raw_os_error(1275));
-        let text = explain(&err, Some(true), Some(true), None);
+        let text = explain(&err, Some(true), Some(true), None, EN);
         assert!(text.contains("blocked WinDivert64.sys from loading"));
     }
 
@@ -326,7 +340,7 @@ mod tests {
             exists: false,
             elsewhere: true,
         };
-        let text = explain(&missing_sys(), Some(true), Some(true), Some(&stale));
+        let text = explain(&missing_sys(), Some(true), Some(true), Some(&stale), EN);
         assert!(text.contains(r"D:\Old\WinDivert64.sys"));
         assert!(text.contains("sc delete WinDivert"));
         let text = report(
@@ -336,6 +350,7 @@ mod tests {
             Some(true),
             None,
             Some(&stale),
+            EN,
         );
         assert!(text.contains(r"Registered driver: D:\Old\WinDivert64.sys (missing)"));
     }
@@ -349,9 +364,38 @@ mod tests {
             exists: false,
             elsewhere: false,
         };
-        let text = explain(&missing_sys(), Some(true), Some(false), Some(&own));
+        let text = explain(&missing_sys(), Some(true), Some(false), Some(&own), EN);
         assert!(text.contains("was not found next to throttle.exe"));
         assert!(!text.contains("sc delete"));
+    }
+
+    /// The Chinese report has to keep the two things the user needs to act on:
+    /// the driver file name and the command to copy.
+    #[test]
+    fn the_chinese_report_keeps_the_facts_and_the_command() {
+        let stale = Registered {
+            path: PathBuf::from(r"D:\Old\WinDivert64.sys"),
+            exists: false,
+            elsewhere: true,
+        };
+        let text = report(
+            &missing_sys(),
+            Some(true),
+            Some(true),
+            Some(true),
+            None,
+            Some(&stale),
+            Lang::ZhCn,
+        );
+        // Names and paths are never translated.
+        assert!(text.contains("WinDivert64.sys"));
+        assert!(text.contains("WinDivert.dll"));
+        assert!(text.contains(r"D:\Old\WinDivert64.sys"));
+        // Nor is the command the user copies.
+        assert!(text.contains("sc delete WinDivert"));
+        // The field names are.
+        assert!(text.contains("以管理员身份运行"));
+        assert!(text.contains("已注册的驱动"));
     }
 
     #[test]

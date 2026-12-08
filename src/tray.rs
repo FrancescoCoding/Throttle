@@ -5,7 +5,8 @@ use eframe::egui;
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-use crate::gui::rule_summary;
+use crate::gui::rule_summary_in;
+use crate::i18n::{Lang, tr, trf};
 use crate::types::Snapshot;
 use crate::units::humanize_rate;
 use crate::{icon, theme};
@@ -104,8 +105,8 @@ pub fn create_tray(ctx: &egui::Context, tx: Sender<TrayAction>) -> Option<TrayIc
 /// the two entries it always had.
 pub fn menu(rules: &[TrayRule]) -> Menu {
     let menu = Menu::new();
-    let show = MenuItem::with_id(TRAY_SHOW_ID, "Show Throttle", true, None);
-    let exit = MenuItem::with_id(TRAY_EXIT_ID, "Exit", true, None);
+    let show = MenuItem::with_id(TRAY_SHOW_ID, tr!(TrayShow), true, None);
+    let exit = MenuItem::with_id(TRAY_EXIT_ID, tr!(TrayExit), true, None);
     let mut result = menu.append_items(&[&show, &PredefinedMenuItem::separator()]);
     if !rules.is_empty() {
         for rule in rules.iter().take(TRAY_RULE_LIMIT) {
@@ -115,7 +116,7 @@ pub fn menu(rules: &[TrayRule]) -> Menu {
         }
         if rules.len() > TRAY_RULE_LIMIT {
             let more = rules.len() - TRAY_RULE_LIMIT;
-            let note = MenuItem::new(format!("{more} more in the window"), false, None);
+            let note = MenuItem::new(trf!(TrayMoreRules, count = more), false, None);
             result = result.and(menu.append(&note));
         }
         result = result.and(menu.append(&PredefinedMenuItem::separator()));
@@ -131,6 +132,12 @@ pub fn menu(rules: &[TrayRule]) -> Menu {
 /// process is not running is named after its executable; one that neither
 /// limits nor blocks has nothing to switch and is left out.
 pub fn rules(snap: &Snapshot) -> Vec<TrayRule> {
+    rules_in(snap, Lang::current())
+}
+
+/// [`rules`] in an explicit language. The tray menu caches the rendered
+/// labels, so `gui` clears that cache when the language changes.
+pub fn rules_in(snap: &Snapshot, lang: Lang) -> Vec<TrayRule> {
     let mut rules: Vec<TrayRule> = snap
         .rules
         .values()
@@ -145,7 +152,12 @@ pub fn rules(snap: &Snapshot) -> Vec<TrayRule> {
             active.disabled = false;
             TrayRule {
                 key: rule.exe_path.clone(),
-                label: format!("{name}: {}", rule_summary(Some(&active))),
+                label: trf!(
+                    TrayRuleLabel,
+                    lang: lang,
+                    name = name,
+                    summary = rule_summary_in(Some(&active), lang)
+                ),
                 active: !rule.disabled,
             }
         })
@@ -156,10 +168,16 @@ pub fn rules(snap: &Snapshot) -> Vec<TrayRule> {
 
 /// The tray tooltip: the live download and upload totals.
 pub fn tooltip(snap: &Snapshot) -> String {
-    format!(
-        "Throttle\nDown {}\nUp {}",
-        humanize_rate(snap.total_down_rate),
-        humanize_rate(snap.total_up_rate)
+    tooltip_in(snap, Lang::current())
+}
+
+/// [`tooltip`] in an explicit language.
+pub fn tooltip_in(snap: &Snapshot, lang: Lang) -> String {
+    trf!(
+        TrayTooltip,
+        lang: lang,
+        down = humanize_rate(snap.total_down_rate),
+        up = humanize_rate(snap.total_up_rate)
     )
 }
 
@@ -236,7 +254,7 @@ mod tests {
                 ..Rule::default()
             },
         );
-        let rules = rules(&snap);
+        let rules = rules_in(&snap, Lang::En);
         assert_eq!(rules.len(), 2);
         assert_eq!(rules[0].label, "curl.exe: BLOCKED");
         assert!(rules[0].active);
