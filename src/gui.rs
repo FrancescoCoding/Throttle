@@ -17,7 +17,7 @@ use crate::tray::{self, TrayAction, TrayRule};
 use crate::backend::rules;
 use crate::backend::synthetic::{is_shapable, is_system};
 use crate::finish_watch::{self, FinishWatch, PowerAction, Transfer};
-use crate::i18n::{Lang, Tr, tr, trf};
+use crate::i18n::{Bilingual, Lang, Tr, count_text, tr, trf};
 use crate::settings::{self, Settings, SortColumn, View};
 use crate::types::{Command, ProcessStats, Rule, Snapshot};
 use crate::units::{GB, KB, MB, humanize_bytes, humanize_rate, settle};
@@ -477,9 +477,9 @@ impl ThrottleApp {
     /// after every change from the Themes menu, the Customise window or an
     /// import.
     fn restyle(&mut self, ctx: &egui::Context) {
-        // The appearance carries the language, so a change from the Customise
-        // window arrives here. The tray menu caches its rendered labels and
-        // would otherwise keep showing the old language until a rule changed.
+        // A language picked in the Settings menu arrives here. The tray menu
+        // caches its rendered labels and would otherwise keep showing the old
+        // language until a rule changed.
         let before = crate::i18n::Lang::current();
         // The language lives in `Settings`, not in the appearance, so it is
         // applied here for every restyle rather than inside `appearance::apply`.
@@ -741,81 +741,86 @@ impl ThrottleApp {
 
     fn draw_menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("menu_bar").show(ui, |ui| {
-            egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button(tr!(MenuFile), |ui| {
-                    if ui.button(tr!(MenuFileImportTheme)).clicked() {
-                        ui.close();
-                        self.import_theme(ui.ctx());
-                    }
-                    ui.separator();
-                    if ui.button(tr!(MenuFileRules)).clicked() {
-                        open_path(&rules::rules_path());
-                        ui.close();
-                    }
-                    if ui.button(tr!(MenuFileLog)).clicked() {
-                        open_path(&rules::config_dir().join("throttle.log"));
-                        ui.close();
-                    }
-                    if ui.button(tr!(MenuFileData)).clicked() {
-                        open_path(&rules::config_dir());
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button(tr!(MenuFileExit)).clicked() {
-                        self.exit(ui.ctx());
-                        ui.close();
-                    }
+            let roomy = egui::containers::menu::MenuConfig::new().style(menu_style);
+            egui::MenuBar::new()
+                .style(menu_style)
+                .config(roomy)
+                .ui(ui, |ui| {
+                    ui.menu_button(tr!(MenuFile), |ui| {
+                        if ui.button(tr!(MenuFileImportTheme)).clicked() {
+                            ui.close();
+                            self.import_theme(ui.ctx());
+                        }
+                        ui.separator();
+                        if ui.button(tr!(MenuFileRules)).clicked() {
+                            open_path(&rules::rules_path());
+                            ui.close();
+                        }
+                        if ui.button(tr!(MenuFileLog)).clicked() {
+                            open_path(&rules::config_dir().join("throttle.log"));
+                            ui.close();
+                        }
+                        if ui.button(tr!(MenuFileData)).clicked() {
+                            open_path(&rules::config_dir());
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(tr!(MenuFileExit)).clicked() {
+                            self.exit(ui.ctx());
+                            ui.close();
+                        }
+                    });
+                    ui.menu_button(tr!(MenuSettings), |ui| self.draw_settings_menu(ui));
+                    // Menus close on any click by default; this one stays open
+                    // so palettes can be cycled through, and its submenus inherit
+                    // that. Surprise me and Customise close it explicitly.
+                    let stay_open = egui::containers::menu::MenuConfig::new()
+                        .style(menu_style)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+                    egui::containers::menu::MenuButton::new(tr!(MenuThemes))
+                        .config(stay_open)
+                        .ui(ui, |ui| self.draw_themes_menu(ui));
+                    ui.menu_button(tr!(MenuView), |ui| self.draw_view_menu(ui));
+                    ui.menu_button(tr!(MenuHelp), |ui| {
+                        if ui.button(tr!(MenuHelpDocs)).clicked() {
+                            open_url(ui.ctx(), &format!("{REPO_URL}#readme"));
+                            ui.close();
+                        }
+                        if ui.button(tr!(MenuHelpIssue)).clicked() {
+                            open_url(ui.ctx(), &format!("{REPO_URL}/issues/new"));
+                            ui.close();
+                        }
+                        let update_label = match &self.update {
+                            Some(u) => trf!(MenuHelpUpdate, version = u.version),
+                            None => tr!(MenuHelpCheckUpdate).to_string(),
+                        };
+                        if ui.button(update_label).clicked() {
+                            open_url(ui.ctx(), &format!("{REPO_URL}/releases/latest"));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(tr!(MenuHelpLicense)).clicked() {
+                            open_url(ui.ctx(), &format!("{REPO_URL}/blob/main/LICENSE"));
+                            ui.close();
+                        }
+                        if ui.button(tr!(MenuHelpNotices)).clicked() {
+                            open_url(
+                                ui.ctx(),
+                                &format!("{REPO_URL}/blob/main/THIRD_PARTY_NOTICES.md"),
+                            );
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button(tr!(MenuHelpCoffee)).clicked() {
+                            open_url(ui.ctx(), SUPPORT_URL);
+                            ui.close();
+                        }
+                        if ui.button(tr!(MenuHelpAbout)).clicked() {
+                            self.about_open = true;
+                            ui.close();
+                        }
+                    });
                 });
-                ui.menu_button(tr!(MenuSettings), |ui| self.draw_settings_menu(ui));
-                // Menus close on any click by default; this one stays open
-                // so palettes can be cycled through, and its submenus inherit
-                // that. Surprise me and Customise close it explicitly.
-                let stay_open = egui::containers::menu::MenuConfig::new()
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
-                egui::containers::menu::MenuButton::new(tr!(MenuThemes))
-                    .config(stay_open)
-                    .ui(ui, |ui| self.draw_themes_menu(ui));
-                ui.menu_button(tr!(MenuView), |ui| self.draw_view_menu(ui));
-                ui.menu_button(tr!(MenuHelp), |ui| {
-                    if ui.button(tr!(MenuHelpDocs)).clicked() {
-                        open_url(ui.ctx(), &format!("{REPO_URL}#readme"));
-                        ui.close();
-                    }
-                    if ui.button(tr!(MenuHelpIssue)).clicked() {
-                        open_url(ui.ctx(), &format!("{REPO_URL}/issues/new"));
-                        ui.close();
-                    }
-                    let update_label = match &self.update {
-                        Some(u) => trf!(MenuHelpUpdate, version = u.version),
-                        None => tr!(MenuHelpCheckUpdate).to_string(),
-                    };
-                    if ui.button(update_label).clicked() {
-                        open_url(ui.ctx(), &format!("{REPO_URL}/releases/latest"));
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button(tr!(MenuHelpLicense)).clicked() {
-                        open_url(ui.ctx(), &format!("{REPO_URL}/blob/main/LICENSE"));
-                        ui.close();
-                    }
-                    if ui.button(tr!(MenuHelpNotices)).clicked() {
-                        open_url(
-                            ui.ctx(),
-                            &format!("{REPO_URL}/blob/main/THIRD_PARTY_NOTICES.md"),
-                        );
-                        ui.close();
-                    }
-                    ui.separator();
-                    if ui.button(tr!(MenuHelpCoffee)).clicked() {
-                        open_url(ui.ctx(), SUPPORT_URL);
-                        ui.close();
-                    }
-                    if ui.button(tr!(MenuHelpAbout)).clicked() {
-                        self.about_open = true;
-                        ui.close();
-                    }
-                });
-            });
         });
     }
 
@@ -855,6 +860,45 @@ impl ThrottleApp {
         }
         if let Some(e) = &self.autostart_error {
             ui.label(egui::RichText::new(e).small().color(self.accents.block));
+        }
+
+        ui.separator();
+        self.draw_language_menu(ui);
+    }
+
+    /// The language picker. Outside English its title carries the English
+    /// word as well, so someone who cannot read the current language can
+    /// still find it.
+    fn draw_language_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::i18n::Lang;
+        let title = match Lang::current() {
+            Lang::En => tr!(SetLanguage).to_string(),
+            _ => format!("{} / Language", tr!(SetLanguage)),
+        };
+        let mut picked = None;
+        ui.menu_button(title, |ui| {
+            let follows_system = Lang::from_id(&self.settings.language).is_none();
+            if ui.radio(follows_system, tr!(SetLanguageSystem)).clicked() && !follows_system {
+                picked = Some("system");
+            }
+            // Each language is offered in its own script, for the same reason.
+            for &lang in Lang::ALL {
+                let selected =
+                    !follows_system && Lang::from_id(&self.settings.language) == Some(lang);
+                if ui.radio(selected, lang.label()).clicked() && !selected {
+                    picked = Some(lang.id());
+                }
+            }
+            ui.separator();
+            if ui.button(tr!(SetLanguageHelp)).clicked() {
+                open_url(ui.ctx(), &format!("{REPO_URL}#adding-a-language"));
+                ui.close();
+            }
+        });
+        if let Some(id) = picked {
+            self.settings.language = id.to_string();
+            self.restyle(ui.ctx());
+            self.save_settings();
         }
     }
 
@@ -1046,16 +1090,18 @@ impl ThrottleApp {
     /// the view, then the same plot options as the View menu. The header
     /// plot also offers its history length; the detail plot's is fixed.
     fn plot_context_menu(&mut self, response: &egui::Response, id: &'static str, header: bool) {
-        response.context_menu(|ui| {
-            if ui.button(tr!(PlotResetView)).clicked() {
-                plot::reset_view(ui.ctx(), id);
-                ui.close();
-            }
-            ui.separator();
-            if plot_options(ui, &mut self.settings.view, header) {
-                self.save_settings();
-            }
-        });
+        egui::Popup::context_menu(response)
+            .style(menu_style)
+            .show(|ui| {
+                if ui.button(tr!(PlotResetView)).clicked() {
+                    plot::reset_view(ui.ctx(), id);
+                    ui.close();
+                }
+                ui.separator();
+                if plot_options(ui, &mut self.settings.view, header) {
+                    self.save_settings();
+                }
+            });
     }
 
     /// The Customise window: appearance options on top of the theme.
@@ -1065,6 +1111,7 @@ impl ThrottleApp {
         }
         let mut open = true;
         let changed = egui::Window::new(crate::i18n::Tr::CsTitle.text())
+            .frame(window_frame(ctx))
             // The title is translated, and egui keys a window on its title, so
             // without a fixed id the window is treated as a new one after a
             // language change and loses its position.
@@ -1073,11 +1120,7 @@ impl ThrottleApp {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                appearance::customise_ui(
-                    ui,
-                    &mut self.settings.appearance,
-                    &mut self.settings.language,
-                )
+                appearance::customise_ui(ui, &mut self.settings.appearance)
             })
             .and_then(|r| r.inner)
             .unwrap_or(false);
@@ -1096,6 +1139,7 @@ impl ThrottleApp {
         let mut open = true;
         let mut close = false;
         egui::Window::new(tr!(ImportFailedTitle))
+            .frame(window_frame(ctx))
             .id(egui::Id::new("import_error_window"))
             .collapsible(false)
             .resizable(false)
@@ -1207,6 +1251,7 @@ impl ThrottleApp {
         }
         let mut open = true;
         egui::Window::new(tr!(AboutTitle))
+            .frame(window_frame(ctx))
             .id(egui::Id::new("about_window"))
             .collapsible(false)
             .resizable(false)
@@ -1287,7 +1332,11 @@ impl ThrottleApp {
                 ),
             );
             ui.separator();
-            ui.label(trf!(ProcessCount, count = snap.processes.len()));
+            ui.label(count_text(
+                snap.processes.len(),
+                Tr::ProcessCountOne,
+                Tr::ProcessCountOther,
+            ));
             if let Some(text) = self.total_plot_hint.text() {
                 ui.separator();
                 ui.weak(text);
@@ -1728,78 +1777,79 @@ impl ThrottleApp {
     }
 
     fn row_context_menu(&mut self, resp: &egui::Response, key: &str, name: &str) {
-        resp.context_menu(|ui| {
-            ui.spacing_mut().button_padding.x += 6.0;
-            // The "Unknown" row is not a process but the traffic we failed to
-            // attribute, so it gets no rule actions.
-            if !is_shapable(key) {
-                ui.label(egui::RichText::new(tr!(CtxUnattributed)).weak().italics());
-                return;
-            }
-            // System is shapable, but covers more than people expect.
-            if is_system(key) {
-                ui.label(egui::RichText::new(tr!(CtxSystemWarning)).weak().small());
-                ui.separator();
-            }
-            if ui.button(tr!(CtxSetDownLimit)).clicked() {
-                self.open_limit_modal(key, name, Direction::Down);
-                ui.close();
-            }
-            if ui.button(tr!(CtxSetUpLimit)).clicked() {
-                self.open_limit_modal(key, name, Direction::Up);
-                ui.close();
-            }
-            ui.separator();
-            let blocked = self
-                .last_snapshot
-                .rules
-                .get(key)
-                .map(|r| r.blocked)
-                .unwrap_or(false);
-            if blocked {
-                if ui.button(tr!(CtxUnblock)).clicked() {
-                    self.set_blocked(key, false);
+        egui::Popup::context_menu(resp)
+            .style(menu_style)
+            .show(|ui| {
+                // The "Unknown" row is not a process but the traffic we failed to
+                // attribute, so it gets no rule actions.
+                if !is_shapable(key) {
+                    ui.label(egui::RichText::new(tr!(CtxUnattributed)).weak().italics());
+                    return;
+                }
+                // System is shapable, but covers more than people expect.
+                if is_system(key) {
+                    ui.label(egui::RichText::new(tr!(CtxSystemWarning)).weak().small());
+                    ui.separator();
+                }
+                if ui.button(tr!(CtxSetDownLimit)).clicked() {
+                    self.open_limit_modal(key, name, Direction::Down);
                     ui.close();
                 }
-            } else if ui.button(tr!(CtxBlock)).clicked() {
-                self.set_blocked(key, true);
-                ui.close();
-            }
-            ui.separator();
-            if self
-                .finish_watch
-                .as_ref()
-                .is_some_and(|w| w.exe_path == key)
-            {
-                if ui.button(tr!(CtxEditPower)).clicked() {
+                if ui.button(tr!(CtxSetUpLimit)).clicked() {
+                    self.open_limit_modal(key, name, Direction::Up);
+                    ui.close();
+                }
+                ui.separator();
+                let blocked = self
+                    .last_snapshot
+                    .rules
+                    .get(key)
+                    .map(|r| r.blocked)
+                    .unwrap_or(false);
+                if blocked {
+                    if ui.button(tr!(CtxUnblock)).clicked() {
+                        self.set_blocked(key, false);
+                        ui.close();
+                    }
+                } else if ui.button(tr!(CtxBlock)).clicked() {
+                    self.set_blocked(key, true);
+                    ui.close();
+                }
+                ui.separator();
+                if self
+                    .finish_watch
+                    .as_ref()
+                    .is_some_and(|w| w.exe_path == key)
+                {
+                    if ui.button(tr!(CtxEditPower)).clicked() {
+                        self.open_finish_modal(key, name);
+                        ui.close();
+                    }
+                    if ui.button(tr!(CtxCancelPower)).clicked() {
+                        self.finish_watch = None;
+                        ui.close();
+                    }
+                } else if ui.button(tr!(CtxWhenFinished)).clicked() {
                     self.open_finish_modal(key, name);
                     ui.close();
                 }
-                if ui.button(tr!(CtxCancelPower)).clicked() {
-                    self.finish_watch = None;
+                ui.separator();
+                if let Some(rule) = self.last_snapshot.rules.get(key) {
+                    let (label, disable) = if rule.disabled {
+                        (tr!(CtxEnableRule), false)
+                    } else {
+                        (tr!(CtxDisableRule), true)
+                    };
+                    if ui.button(label).clicked() {
+                        self.set_rule_disabled(key, disable);
+                        ui.close();
+                    }
+                }
+                if ui.button(tr!(CtxRemoveRule)).clicked() {
+                    let _ = self.cmd_tx.send(Command::RemoveRule(key.to_string()));
                     ui.close();
                 }
-            } else if ui.button(tr!(CtxWhenFinished)).clicked() {
-                self.open_finish_modal(key, name);
-                ui.close();
-            }
-            ui.separator();
-            if let Some(rule) = self.last_snapshot.rules.get(key) {
-                let (label, disable) = if rule.disabled {
-                    (tr!(CtxEnableRule), false)
-                } else {
-                    (tr!(CtxDisableRule), true)
-                };
-                if ui.button(label).clicked() {
-                    self.set_rule_disabled(key, disable);
-                    ui.close();
-                }
-            }
-            if ui.button(tr!(CtxRemoveRule)).clicked() {
-                let _ = self.cmd_tx.send(Command::RemoveRule(key.to_string()));
-                ui.close();
-            }
-        });
+            });
     }
 
     /// Open the dialog for `key`, filled in from the watch already running
@@ -1845,6 +1895,7 @@ impl ThrottleApp {
         let mut cancel = false;
 
         egui::Window::new(tr!(FinishTitle))
+            .frame(window_frame(ctx))
             .id(egui::Id::new("finish_modal_window"))
             .collapsible(false)
             .resizable(false)
@@ -2118,6 +2169,7 @@ impl ThrottleApp {
             Direction::Up => tr!(LimitTitleUpload),
         };
         egui::Window::new(title)
+            .frame(window_frame(ctx))
             .id(egui::Id::new("limit_modal_window"))
             .collapsible(false)
             .resizable(false)
@@ -2444,9 +2496,21 @@ fn pill(ui: &mut egui::Ui, text: &str) -> egui::Response {
         .response
 }
 
+/// egui's menu style with room either side of the text, so the hover
+/// highlight does not hug it. Used by the menu bar, its menus and the right
+/// click menus alike.
+fn menu_style(style: &mut egui::Style) {
+    egui::containers::menu::menu_style(style);
+    style.spacing.button_padding.x = 8.0;
+}
+
+fn window_frame(ctx: &egui::Context) -> egui::Frame {
+    egui::Frame::window(&ctx.global_style()).inner_margin(12)
+}
+
 /// Dropdown rows are unframed until hovered, and a hovered frame is larger
 /// by its stroke. Dropping the stroke, as menus do, keeps the rows still.
-fn steady_rows(ui: &mut egui::Ui) {
+pub(crate) fn steady_rows(ui: &mut egui::Ui) {
     let widgets = &mut ui.visuals_mut().widgets;
     for state in [
         &mut widgets.inactive,
@@ -2554,7 +2618,12 @@ fn open_path(path: &std::path::Path) {
 // ---------------------------------------------------------------------------
 
 pub struct ErrorApp {
-    message: String,
+    /// The report in the interface language, which is all the window shows.
+    shown: String,
+    /// What "Copy details" puts on the clipboard: the shown report with the
+    /// English one below it, for an issue report whose reader may not read
+    /// the interface language.
+    copied: String,
 }
 
 impl ErrorApp {
@@ -2564,9 +2633,12 @@ impl ErrorApp {
     /// window has no appearance to apply, and it is the one screen a user may
     /// have to read and act on while the app is broken. Without the font its
     /// Chinese text would be a wall of tofu boxes.
-    pub fn new(ctx: &eframe::egui::Context, message: String) -> Self {
+    pub fn new(ctx: &eframe::egui::Context, report: Bilingual) -> Self {
         crate::i18n::install_cjk(ctx);
-        Self { message }
+        Self {
+            copied: report.copy_text(),
+            shown: report.localised,
+        }
     }
 }
 
@@ -2585,7 +2657,7 @@ impl eframe::App for ErrorApp {
             ui.label(egui::RichText::new(tr!(ErrorDetails)).strong());
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new(&self.message)
+                    egui::RichText::new(&self.shown)
                         .monospace()
                         .color(theme::Accents::DEFAULT.block),
                 );
@@ -2594,7 +2666,7 @@ impl eframe::App for ErrorApp {
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button(tr!(ErrorCopy)).clicked() {
-                    ui.ctx().copy_text(self.message.clone());
+                    ui.ctx().copy_text(self.copied.clone());
                 }
                 if ui.button(tr!(CommonClose)).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2618,7 +2690,7 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
         output.textures_delta.clear();
 
-        let _app = ErrorApp::new(&ctx, "test".to_string());
+        let _app = ErrorApp::new(&ctx, Bilingual::untranslated("test".to_string()));
 
         // `set_fonts` is queued, so one pass applies it.
         let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
@@ -2635,6 +2707,32 @@ mod tests {
             (measured - 80.0).abs() < 0.5,
             "the error window would show tofu boxes: {measured} points"
         );
+    }
+
+    /// A translated report is shown alone, and copied with the English one
+    /// below it; an English report is shown and copied once.
+    #[test]
+    fn the_error_window_shows_one_report_and_copies_both() {
+        let ctx = egui::Context::default();
+        let app = ErrorApp::new(
+            &ctx,
+            Bilingual {
+                localised: "无法打开 WinDivert 驱动".to_string(),
+                english: "Could not open the WinDivert driver".to_string(),
+            },
+        );
+        assert_eq!(app.shown, "无法打开 WinDivert 驱动");
+        assert_eq!(
+            app.copied,
+            "无法打开 WinDivert 驱动\n\n---\n\nCould not open the WinDivert driver"
+        );
+
+        let app = ErrorApp::new(
+            &ctx,
+            Bilingual::untranslated("Could not open the WinDivert driver".to_string()),
+        );
+        assert_eq!(app.shown, "Could not open the WinDivert driver");
+        assert_eq!(app.copied, app.shown);
     }
 
     #[test]

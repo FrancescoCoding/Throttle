@@ -193,8 +193,12 @@ fn main() -> eframe::Result {
             result
         }
         Err(err) => {
+            // The driver report displays as English, so the log stays English;
+            // the window gets the report in the interface language too.
             tracing::error!("backend failed to start: {err:#}");
-            let message = format!("{err:#}");
+            let report = err
+                .downcast::<i18n::Bilingual>()
+                .unwrap_or_else(|err| i18n::Bilingual::untranslated(format!("{err:#}")));
             // A second launch should raise the error window. It never hides to
             // the tray, so raising it directly is safe.
             single_instance::on_show_request(|| single_instance::focus_window("Throttle"));
@@ -202,7 +206,7 @@ fn main() -> eframe::Result {
             eframe::run_native(
                 "Throttle error",
                 native_options,
-                Box::new(move |cc| Ok(Box::new(gui::ErrorApp::new(&cc.egui_ctx, message.clone())))),
+                Box::new(move |cc| Ok(Box::new(gui::ErrorApp::new(&cc.egui_ctx, report.clone())))),
             )
         }
     }

@@ -1,8 +1,11 @@
-//! Tests for the string table and the lookup macros.
+//! Tests for the language files and the lookup macros.
 //!
 //! Nothing here reads the process-wide language through a UI: a test that
 //! asserts on tr! sets the language first and restores it afterwards, or
 //! uses Tr::text_in with an explicit one.
+//!
+//! Tests about the mechanism walk [`Lang::ALL`], so a new language is checked
+//! the moment it is declared. Tests about one language's wording name it.
 
 use super::*;
 use std::collections::BTreeSet;
@@ -22,9 +25,48 @@ fn placeholders(template: &str) -> BTreeSet<&str> {
     out
 }
 
-/// Wording that is deliberately the same in both languages: product and
+/// A translation is never blank, and a language is not English copied over.
+///
+/// Some wording is rightly the same as English (File, PID, Throttle,
+/// "WinDivert {version}"), so a single identical key proves nothing. A file
+/// that is mostly English, though, is a copy that was never translated. Keys
+/// a language leaves out are skipped: they fall back to English by design.
+#[test]
+fn a_translated_key_reads_differently_from_english() {
+    for &lang in Lang::ALL {
+        if lang == Lang::En {
+            continue;
+        }
+        let mut translated = 0;
+        let mut same = Vec::new();
+        for &key in Tr::ALL {
+            if !key.has_translation(lang) {
+                continue;
+            }
+            let text = key.text_in(lang);
+            assert!(
+                !text.trim().is_empty(),
+                "{} is empty in {}",
+                key.key(),
+                lang.id()
+            );
+            translated += 1;
+            if text == key.en() {
+                same.push(key.key());
+            }
+        }
+        assert!(
+            same.len() * 2 < translated.max(1),
+            "{} reads the same as English in {} of {translated} keys: {same:?}",
+            lang.id(),
+            same.len()
+        );
+    }
+}
+
+/// Wording that is deliberately the same in Chinese and English: product and
 /// format names, and terms the UI shows in their original form.
-const SAME_IN_BOTH: &[&str] = &[
+const SAME_IN_CHINESE: &[&str] = &[
     "Throttle",
     "WinDivert",
     "PID",
@@ -34,29 +76,20 @@ const SAME_IN_BOTH: &[&str] = &[
     "WinDivert {version}",
 ];
 
-/// A key that *has* a Chinese column must say something different from the
-/// English one, unless it is a proper noun.
-///
-/// Keys with no Chinese column are skipped on purpose: the fallback returns the
-/// English text for them, so the two are identical by design and a new
-/// English-only string must not fail here. `report_keys_missing_a_translation`
-/// is where those show up.
+/// Chinese shares a script with none of the English, so only proper nouns may
+/// read the same. A key with no Chinese text is skipped: it falls back to
+/// English by design, and the completeness test is where it shows up.
 #[test]
-fn a_translated_key_reads_differently_from_english() {
+fn chinese_keeps_only_proper_nouns_in_english() {
     for &key in Tr::ALL {
         if !key.has_translation(Lang::ZhCn) {
             continue;
         }
         let zh = key.text_in(Lang::ZhCn);
-        assert!(
-            !zh.trim().is_empty(),
-            "{} has an empty Chinese column",
-            key.key()
-        );
         if key.en() == zh {
             assert!(
-                SAME_IN_BOTH.contains(&zh),
-                "{} has a Chinese column identical to the English and is not a known proper noun: {zh:?}",
+                SAME_IN_CHINESE.contains(&zh),
+                "{} has a Chinese text identical to the English and is not a known proper noun: {zh:?}",
                 key.key()
             );
         }
@@ -107,14 +140,16 @@ fn templates_only_use_named_placeholders() {
             let text = key.text_in(lang);
             assert!(
                 !text.contains("{}"),
-                "{} has a positional placeholder",
-                key.key()
+                "{} has a positional placeholder in {}",
+                key.key(),
+                lang.id()
             );
             for name in placeholders(text) {
                 assert!(
                     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
-                    "{} has a malformed placeholder {{{name}}}",
-                    key.key()
+                    "{} has a malformed placeholder {{{name}}} in {}",
+                    key.key(),
+                    lang.id()
                 );
             }
         }
@@ -124,22 +159,39 @@ fn templates_only_use_named_placeholders() {
 #[test]
 fn key_names_are_unique() {
     let names: BTreeSet<&str> = Tr::ALL.iter().map(|k| k.key()).collect();
-    assert_eq!(
-        names.len(),
-        Tr::ALL.len(),
-        "duplicate key names in the table"
-    );
+    assert_eq!(names.len(), Tr::ALL.len(), "duplicate key names in en.rs");
 }
 
 #[test]
 fn the_table_is_not_empty() {
     assert!(Tr::ALL.len() > 100, "only {} keys", Tr::ALL.len());
+    assert_eq!(Tr::ALL.len(), Tr::COUNT);
+}
+
+/// Every language file lists its keys in the order of `en.rs`, so the files
+/// can be read side by side. A key written twice already stops the build.
+#[test]
+fn language_files_follow_the_english_order() {
+    for &lang in Lang::ALL {
+        let keys = lang.file_keys();
+        for pair in keys.windows(2) {
+            assert!(
+                pair[0] < pair[1],
+                "{} lists {} after {}, the other way round from en.rs",
+                lang.id(),
+                pair[1].key(),
+                pair[0].key()
+            );
+        }
+    }
 }
 
 #[test]
 fn language_ids_round_trip() {
     for &lang in Lang::ALL {
         assert_eq!(Lang::from_id(lang.id()), Some(lang));
+        assert_eq!(Lang::from_id(&lang.id().to_ascii_uppercase()), Some(lang));
+        assert_eq!(Lang::from_id(&format!(" {} ", lang.id())), Some(lang));
     }
     // Tolerated spellings, and a value we do not know.
     assert_eq!(Lang::from_id("ZH-CN"), Some(Lang::ZhCn));
@@ -149,18 +201,32 @@ fn language_ids_round_trip() {
 }
 
 /// Each language names itself in its own script, so the picker is readable
-/// whatever the current language is.
+/// whatever the current language is. No two share a label.
 #[test]
 fn languages_name_themselves() {
+    let labels: BTreeSet<&str> = Lang::ALL.iter().map(|l| l.label()).collect();
+    assert_eq!(labels.len(), Lang::ALL.len(), "two languages share a label");
+    for &lang in Lang::ALL {
+        assert!(
+            !lang.label().trim().is_empty(),
+            "{} has no label",
+            lang.id()
+        );
+    }
     assert_eq!(Lang::En.label(), "English");
     assert_eq!(Lang::ZhCn.label(), "简体中文");
 }
 
-/// The only test that needs the process-wide language, so it takes the lock.
+/// What `tr!` reads follows the language set, for every language.
 #[test]
 fn switching_language_changes_the_wording() {
     let _guard = global_language_lock();
     let previous = Lang::current();
+    for &lang in Lang::ALL {
+        Lang::set(lang);
+        assert_eq!(tr!(MenuFile), Tr::MenuFile.text_in(lang), "{}", lang.id());
+        assert_eq!(tr!(CsTitle), Tr::CsTitle.text_in(lang), "{}", lang.id());
+    }
     Lang::set(Lang::En);
     assert_eq!(tr!(MenuFile), "File");
     Lang::set(Lang::ZhCn);
@@ -203,6 +269,9 @@ fn a_placeholder_nobody_fills_is_left_alone() {
 /// win over it.
 #[test]
 fn stored_ids_resolve_to_a_language() {
+    for &lang in Lang::ALL {
+        assert_eq!(Lang::resolve(lang.id()), lang);
+    }
     assert_eq!(Lang::resolve("en"), Lang::En);
     assert_eq!(Lang::resolve("zh-CN"), Lang::ZhCn);
     // "system" (and anything unusable) follows Windows; the value is not
@@ -263,41 +332,86 @@ fn a_reordered_template_keeps_its_values() {
     );
     assert_eq!(zh, "a.exe 下载完成时关机：已安静，3:00 后关机");
 }
+
+// ---------------------------------------------------------------------------
+// Counts
+// ---------------------------------------------------------------------------
+
+/// One takes the singular form; zero and everything above one the plural.
+#[test]
+fn a_count_picks_its_form() {
+    let one = Tr::ProcessCountOne;
+    let other = Tr::ProcessCountOther;
+    assert_eq!(plural(1, one, other), one);
+    for count in [0, 2, 5, 21, 100] {
+        assert_eq!(plural(count, one, other), other, "{count}");
+    }
+    assert_eq!(count_text_in(1, one, other, Lang::En), "1 process");
+    assert_eq!(count_text_in(0, one, other, Lang::En), "0 processes");
+    assert_eq!(count_text_in(12, one, other, Lang::En), "12 processes");
+    assert_eq!(count_text_in(12, one, other, Lang::ZhCn), "12 个进程");
+}
+
+/// Both forms of every count key carry `{count}` in every language, so the
+/// number never drops out of the sentence.
+#[test]
+fn every_count_form_shows_the_count() {
+    let pairs = [
+        (Tr::ProcessCountOne, Tr::ProcessCountOther),
+        (Tr::TrayMoreRulesOne, Tr::TrayMoreRulesOther),
+    ];
+    for (one, other) in pairs {
+        for &lang in Lang::ALL {
+            for count in [1, 7] {
+                let text = count_text_in(count, one, other, lang);
+                assert!(
+                    text.contains(&count.to_string()) && !text.contains('{'),
+                    "{} in {}: {text:?}",
+                    plural(count, one, other).key(),
+                    lang.id()
+                );
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Fallback: a missing translation must not break the interface
 // ---------------------------------------------------------------------------
 
-/// The case the maintainer asked for: a string with English only must still
-/// render, in every language, using the English wording.
-#[test]
-fn a_language_without_a_column_falls_back_to_english() {
-    // One key, English only, exactly how a newly added string looks before
-    // its translations are written.
-    static PARTIAL: &[(Lang, &str)] = &[(Lang::En, "Only English")];
+/// A language file with one key, exactly how a new one looks before it is
+/// finished. It has to compile and answer for the key it has.
+mod partial {
+    crate::i18n::translations! {
+        CommonClose => "Chiudi";
+        CommonCancel => "";
+    }
+}
 
-    assert_eq!(lookup(PARTIAL, Lang::En), "Only English");
+/// The case the maintainer asked for: a key a language file leaves out still
+/// renders, using the English wording.
+#[test]
+fn a_key_a_file_leaves_out_falls_back_to_english() {
+    assert_eq!(partial::text(Tr::CommonClose), Some("Chiudi"));
+    assert_eq!(partial::text(Tr::MenuFile), None);
+    // An empty string is how the starter file marks a line nobody has
+    // filled in yet, so it counts as left out.
+    assert_eq!(partial::text(Tr::CommonCancel), None);
+    assert_eq!(partial::KEYS, &[Tr::CommonClose, Tr::CommonCancel]);
+    // `None` is what `text_in` turns into the English wording.
     assert_eq!(
-        lookup(PARTIAL, Lang::ZhCn),
-        "Only English",
-        "a language with no column must fall back, not show nothing"
+        partial::text(Tr::MenuFile).unwrap_or_else(|| Tr::MenuFile.en()),
+        "File"
     );
 }
 
-/// A key with both columns still resolves to the right one.
+/// English answers every key from its own file.
 #[test]
-fn a_translated_key_uses_its_own_column() {
-    static BOTH: &[(Lang, &str)] = &[(Lang::En, "File"), (Lang::ZhCn, "文件")];
-    assert_eq!(lookup(BOTH, Lang::En), "File");
-    assert_eq!(lookup(BOTH, Lang::ZhCn), "文件");
-}
-
-/// A column in a later position is found: languages are matched by variant,
-/// never by their order in the table.
-#[test]
-fn columns_are_matched_by_language_not_position() {
-    static REVERSED: &[(Lang, &str)] = &[(Lang::ZhCn, "文件"), (Lang::En, "File")];
-    assert_eq!(lookup(REVERSED, Lang::En), "File");
-    assert_eq!(lookup(REVERSED, Lang::ZhCn), "文件");
+fn english_has_every_key() {
+    for &key in Tr::ALL {
+        assert!(key.has_translation(Lang::En), "{}", key.key());
+        assert_eq!(key.text_in(Lang::En), key.en());
+    }
 }
 
 /// The table itself: every key has English, and `text_in` never returns an
@@ -318,33 +432,39 @@ fn every_key_renders_in_every_language() {
     }
 }
 
-/// What is still untranslated, as a report rather than a failure.
+/// A language marked complete has every key; one that is not is reported.
 ///
 /// English fallback exists so a new string can be added without also writing
-/// every translation; this test says which ones are missing.
+/// every translation, and so a partial language can ship. Marking a language
+/// complete is the promise that it has caught up, and this holds it to that.
+/// Run with `--nocapture` to see what an incomplete language is missing.
 #[test]
-fn report_keys_missing_a_translation() {
-    let mut missing: Vec<&'static str> = Vec::new();
-    for &key in Tr::ALL {
-        for &lang in Lang::ALL {
-            if lang != Lang::En && !key.has_translation(lang) {
-                missing.push(key.key());
-            }
+fn complete_languages_have_every_key() {
+    for &lang in Lang::ALL {
+        let missing: Vec<&'static str> = Tr::ALL
+            .iter()
+            .filter(|key| !key.has_translation(lang))
+            .map(|key| key.key())
+            .collect();
+        if missing.is_empty() {
+            continue;
         }
-    }
-    // Deliberately not an assertion: a missing translation falls back to
-    // English, so adding a string must not break the build. Run with
-    // `--nocapture` to see the list.
-    if !missing.is_empty() {
+        assert!(
+            !lang.info().complete,
+            "{} is marked complete but has no text for {} key(s): {missing:?}",
+            lang.id(),
+            missing.len()
+        );
         eprintln!(
-            "{} key(s) have no translation yet: {:?}",
-            missing.len(),
-            missing
+            "{} has no translation yet for {} key(s): {missing:?}",
+            lang.id(),
+            missing.len()
         );
     }
 }
-/// `Lang::ALL` and `LANGS` are two views of the same list; a language added to
-/// one and not the other would give a variant with no id or no picker row.
+
+/// `Lang::ALL` and `LANGS` are two views of the same declaration; check the
+/// generated lists agree, since the setting stores a position in them.
 #[test]
 fn the_language_list_and_the_rows_agree() {
     assert_eq!(Lang::ALL.len(), LANGS.len());
@@ -356,6 +476,17 @@ fn the_language_list_and_the_rows_agree() {
         assert_eq!(Lang::from_id(info.id), Some(*lang));
         assert!(!info.label.trim().is_empty(), "{} has no label", info.id);
     }
+}
+
+/// English is the fallback, and the fallback is the first entry: the language
+/// before any setting is applied is position zero, and an unclaimed Windows
+/// language lands on `Lang::En`. A language declared above English would pull
+/// those two apart.
+#[test]
+fn english_is_declared_first() {
+    assert_eq!(Lang::ALL[0], Lang::En);
+    assert_eq!(LANGS[0].lang, Lang::En);
+    assert_eq!(Lang::En.index(), 0);
 }
 
 /// Each row names itself in its own script, so the picker stays readable.
@@ -390,6 +521,7 @@ fn a_new_row_is_all_a_language_needs() {
     // mapping is private, so this goes through a primary id nothing lists.
     assert_eq!(Lang::from_windows_id(0x3FF), Lang::En);
 }
+
 /// Tests that must write the process-wide language take this, so they do not
 /// step on each other. Cargo runs tests in parallel, and the global is not per
 /// thread. `appearance::apply` writes it too, which is why the lock lives here
@@ -406,20 +538,25 @@ fn global_language_lock() -> std::sync::MutexGuard<'static, ()> {
 fn a_worker_thread_sees_the_same_language() {
     let _guard = global_language_lock();
     let previous = Lang::current();
-    Lang::set(Lang::ZhCn);
-
-    let from_worker = std::thread::spawn(|| tr!(MenuFile)).join().unwrap();
-    assert_eq!(
-        from_worker, "文件",
-        "the backend would show its rows in English under a Chinese interface"
-    );
-
+    for &lang in Lang::ALL {
+        Lang::set(lang);
+        let (seen, text) = std::thread::spawn(|| (Lang::current(), tr!(MenuFile)))
+            .join()
+            .unwrap();
+        assert_eq!(
+            seen,
+            lang,
+            "the backend would not follow a switch to {}",
+            lang.id()
+        );
+        assert_eq!(text, Tr::MenuFile.text_in(lang));
+    }
     Lang::set(previous);
 }
 
-/// A language added to `LANGS` and to `Lang::ALL` but forgotten in the
-/// atomic's encoding would compile, pass every other test, show as selected in
-/// the picker, and leave the interface in English. This walks the round trip.
+/// A language that compiled and showed as selected in the picker but left the
+/// interface in another language would pass every other test. This walks the
+/// round trip through the stored index.
 #[test]
 fn setting_every_language_takes_effect() {
     let _guard = global_language_lock();
@@ -430,6 +567,7 @@ fn setting_every_language_takes_effect() {
     }
     Lang::set(previous);
 }
+
 /// Traditional Chinese shares the Chinese primary language id but is not
 /// served by a Simplified interface, so it falls back to English.
 #[test]
@@ -451,10 +589,24 @@ fn traditional_chinese_falls_back_to_english() {
 /// A language nobody claims falls back to the first row.
 #[test]
 fn an_unknown_windows_language_is_english() {
-    // 0x0410 is Italian, which no row claims yet.
-    assert_eq!(Lang::from_windows_id(0x0410), Lang::En);
+    // 0x0407 is German, which no row claims.
+    assert_eq!(Lang::from_windows_id(0x0407), Lang::En);
     assert_eq!(Lang::from_windows_id(0x0409), Lang::En);
 }
+
+/// An Italian Windows starts in Italian, whichever country it is set to, and
+/// the stored id selects it on any machine.
+#[test]
+fn an_italian_windows_is_italian() {
+    // 0x0410 it-IT, 0x0810 it-CH.
+    for id in [0x0410u16, 0x0810] {
+        assert_eq!(Lang::from_windows_id(id), Lang::It, "U+{id:04X}");
+    }
+    assert_eq!(Lang::resolve("it"), Lang::It);
+    assert_eq!(Lang::from_id("IT-it"), Some(Lang::It));
+    assert_eq!(Lang::It.label(), "Italiano");
+}
+
 /// A Traditional Chinese Windows starts in English, but picking Simplified in
 /// the picker has to work: the exclusion is only about the system default.
 #[test]
@@ -470,4 +622,44 @@ fn a_traditional_user_can_still_pick_simplified() {
     // (detect_system depends on the host, so the mapping is asserted directly.)
     assert_eq!(Lang::from_windows_id(0x0404), Lang::En);
     assert_eq!(Lang::from_windows_id(0x0C04), Lang::En);
+}
+
+/// The copy carries the English report under the localised one; an English
+/// report is copied once.
+#[test]
+fn a_bilingual_report_copies_both_and_displays_english() {
+    let report = Bilingual {
+        localised: "无法启动".to_string(),
+        english: "could not start".to_string(),
+    };
+    assert_eq!(report.copy_text(), "无法启动\n\n---\n\ncould not start");
+    assert_eq!(report.to_string(), "could not start");
+
+    let english = Bilingual::untranslated("could not start".to_string());
+    assert_eq!(english.copy_text(), "could not start");
+    assert_eq!(english.to_string(), "could not start");
+}
+
+/// Writes a starter file for a new language to `target/new_language.rs`: every
+/// key in order, its English wording as a comment, and an empty string to fill
+/// in. It checks nothing, so it only runs when asked for:
+///
+///     cargo test write_translation_template -- --ignored
+#[test]
+#[ignore = "writes a starter file for a new translation"]
+fn write_translation_template() {
+    let mut out = String::from("//! <Language name>.\n\ncrate::i18n::translations! {\n");
+    for &key in Tr::ALL {
+        out.push_str(&format!(
+            "    // {:?}\n    {} => \"\";\n",
+            key.en(),
+            key.key()
+        ));
+    }
+    out.push_str("}\n");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("new_language.rs");
+    std::fs::write(&path, out).expect("the target folder is writable");
+    println!("wrote {}", path.display());
 }

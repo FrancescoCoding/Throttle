@@ -239,7 +239,7 @@ const STOCK_ACCENTS: [&str; 3] = ["#4caf50", "#2196f3", "#e53935"];
 
 /// The body of the Customise window. Returns true when anything changed,
 /// so the caller can re-apply and save.
-pub fn customise_ui(ui: &mut Ui, a: &mut Appearance, language: &mut String) -> bool {
+pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
     let mut changed = false;
 
     egui::Grid::new("customise_grid")
@@ -269,6 +269,7 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance, language: &mut String) -> b
             ui.label(tr!(CsScale)).on_hover_text(tr!(CsScaleHint));
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
+                    crate::gui::steady_rows(ui);
                     for step in SCALE_STEPS {
                         let selected = (a.scale - step).abs() < 0.001;
                         let label = format!("{}%", (step * 100.0).round() as i32);
@@ -286,29 +287,6 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance, language: &mut String) -> b
             ui.horizontal(|ui| {
                 for f in Font::ALL {
                     changed |= ui.radio_value(&mut a.font, f, font_label(f)).changed();
-                }
-            });
-            ui.end_row();
-
-            ui.label(tr!(CsLanguage)).on_hover_text(tr!(CsLanguageHint));
-            ui.horizontal(|ui| {
-                // "Follow Windows" is a real choice of its own: without it,
-                // picking a language once is one-way until "Reset to
-                // defaults", which resets the look as well.
-                let follows_system = crate::i18n::Lang::from_id(language).is_none();
-                if ui.radio(follows_system, tr!(CsLanguageSystem)).clicked() && !follows_system {
-                    *language = "system".to_string();
-                    changed = true;
-                }
-                // Each language is offered in its own script, so the picker
-                // is usable even when the current language is unreadable.
-                for &lang in crate::i18n::Lang::ALL {
-                    let selected =
-                        !follows_system && crate::i18n::Lang::from_id(language) == Some(lang);
-                    if ui.radio(selected, lang.label()).clicked() && !selected {
-                        *language = lang.id().to_string();
-                        changed = true;
-                    }
                 }
             });
             ui.end_row();

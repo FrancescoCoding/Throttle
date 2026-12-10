@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use windivert::error::{WinDivertError, WinDivertOpenError};
 
-use crate::i18n::{Lang, Tr, trf};
+use crate::i18n::{Bilingual, Lang, Tr, trf};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Registry::{
@@ -34,16 +34,21 @@ const ERROR_DRIVER_BLOCKED: i32 = 1275;
 
 /// Build the full report for a failed open: what went wrong, what to do about
 /// it, and the facts someone helping (an IT team, an issue report) will ask for.
-pub fn open_failure(err: &WinDivertError) -> String {
-    let localized = open_failure_in(err, Lang::current());
-    if Lang::current() == Lang::En {
-        return localized;
+///
+/// The report comes in the interface language and in English. The window
+/// shows the first; "Copy details" carries both and `throttle.log` the
+/// English, since those two end up in issue reports where the reader may not
+/// read the interface language.
+pub fn open_failure(err: &WinDivertError) -> Bilingual {
+    let lang = Lang::current();
+    let english = open_failure_in(err, Lang::En);
+    if lang == Lang::En {
+        return Bilingual::untranslated(english);
     }
-    // The same report in English follows the translated one. This text is what
-    // the window shows *and* what "Copy details" and `throttle.log` carry, and
-    // those two end up in issue reports where the reader may not read the
-    // interface language.
-    format!("{localized}\n\n---\n\n{}", open_failure_in(err, Lang::En))
+    Bilingual {
+        localised: open_failure_in(err, lang),
+        english,
+    }
 }
 
 /// [`open_failure`] in an explicit language.
@@ -396,6 +401,20 @@ mod tests {
         // The field names are.
         assert!(text.contains("以管理员身份运行"));
         assert!(text.contains("已注册的驱动"));
+    }
+
+    /// `backend::start` wraps the report with `anyhow!`, and `main` gets it
+    /// back with `downcast` to show the localised text. The log prints the
+    /// error, which has to come out in English.
+    #[test]
+    fn the_report_survives_anyhow_and_logs_in_english() {
+        let report = Bilingual {
+            localised: "无法打开 WinDivert 驱动".to_string(),
+            english: "Could not open the WinDivert driver".to_string(),
+        };
+        let err = anyhow::anyhow!(report.clone());
+        assert_eq!(format!("{err:#}"), "Could not open the WinDivert driver");
+        assert_eq!(err.downcast::<Bilingual>().ok(), Some(report));
     }
 
     #[test]
