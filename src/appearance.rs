@@ -269,6 +269,7 @@ pub fn customise_ui(ui: &mut Ui, a: &mut Appearance) -> bool {
             ui.label(tr!(CsScale)).on_hover_text(tr!(CsScaleHint));
             ui.vertical(|ui| {
                 ui.horizontal(|ui| {
+                    crate::gui::steady_rows(ui);
                     for step in SCALE_STEPS {
                         let selected = (a.scale - step).abs() < 0.001;
                         let label = format!("{}%", (step * 100.0).round() as i32);
