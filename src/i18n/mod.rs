@@ -449,6 +449,15 @@ languages! {
         windows_excluded: [0x0404, 0x0C04, 0x1404],
         complete: true,
     },
+    It {
+        module: it,
+        id: "it",
+        label: "Italiano",
+        aliases: ["it-it", "italian", "italiano"],
+        windows_primary: [0x10],
+        windows_excluded: [],
+        complete: true,
+    },
 }
 
 pub use lang::en::Tr;

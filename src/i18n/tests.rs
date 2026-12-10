@@ -590,6 +590,19 @@ fn an_unknown_windows_language_is_english() {
     assert_eq!(Lang::from_windows_id(0x0409), Lang::En);
 }
 
+/// An Italian Windows starts in Italian, whichever country it is set to, and
+/// the stored id selects it on any machine.
+#[test]
+fn an_italian_windows_is_italian() {
+    // 0x0410 it-IT, 0x0810 it-CH.
+    for id in [0x0410u16, 0x0810] {
+        assert_eq!(Lang::from_windows_id(id), Lang::It, "U+{id:04X}");
+    }
+    assert_eq!(Lang::resolve("it"), Lang::It);
+    assert_eq!(Lang::from_id("IT-it"), Some(Lang::It));
+    assert_eq!(Lang::It.label(), "Italiano");
+}
+
 /// A Traditional Chinese Windows starts in English, but picking Simplified in
 /// the picker has to work: the exclusion is only about the system default.
 #[test]
