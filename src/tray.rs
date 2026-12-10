@@ -6,7 +6,7 @@ use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuIt
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::gui::rule_summary_in;
-use crate::i18n::{Lang, tr, trf};
+use crate::i18n::{Lang, Tr, count_text, tr, trf};
 use crate::types::Snapshot;
 use crate::units::humanize_rate;
 use crate::{icon, theme};
@@ -116,7 +116,11 @@ pub fn menu(rules: &[TrayRule]) -> Menu {
         }
         if rules.len() > TRAY_RULE_LIMIT {
             let more = rules.len() - TRAY_RULE_LIMIT;
-            let note = MenuItem::new(trf!(TrayMoreRules, count = more), false, None);
+            let note = MenuItem::new(
+                count_text(more, Tr::TrayMoreRulesOne, Tr::TrayMoreRulesOther),
+                false,
+                None,
+            );
             result = result.and(menu.append(&note));
         }
         result = result.and(menu.append(&PredefinedMenuItem::separator()));

@@ -17,7 +17,7 @@ use crate::tray::{self, TrayAction, TrayRule};
 use crate::backend::rules;
 use crate::backend::synthetic::{is_shapable, is_system};
 use crate::finish_watch::{self, FinishWatch, PowerAction, Transfer};
-use crate::i18n::{Lang, Tr, tr, trf};
+use crate::i18n::{Bilingual, Lang, Tr, count_text, tr, trf};
 use crate::settings::{self, Settings, SortColumn, View};
 use crate::types::{Command, ProcessStats, Rule, Snapshot};
 use crate::units::{GB, KB, MB, humanize_bytes, humanize_rate, settle};
@@ -1287,7 +1287,11 @@ impl ThrottleApp {
                 ),
             );
             ui.separator();
-            ui.label(trf!(ProcessCount, count = snap.processes.len()));
+            ui.label(count_text(
+                snap.processes.len(),
+                Tr::ProcessCountOne,
+                Tr::ProcessCountOther,
+            ));
             if let Some(text) = self.total_plot_hint.text() {
                 ui.separator();
                 ui.weak(text);
@@ -2554,7 +2558,12 @@ fn open_path(path: &std::path::Path) {
 // ---------------------------------------------------------------------------
 
 pub struct ErrorApp {
-    message: String,
+    /// The report in the interface language, which is all the window shows.
+    shown: String,
+    /// What "Copy details" puts on the clipboard: the shown report with the
+    /// English one below it, for an issue report whose reader may not read
+    /// the interface language.
+    copied: String,
 }
 
 impl ErrorApp {
@@ -2564,9 +2573,12 @@ impl ErrorApp {
     /// window has no appearance to apply, and it is the one screen a user may
     /// have to read and act on while the app is broken. Without the font its
     /// Chinese text would be a wall of tofu boxes.
-    pub fn new(ctx: &eframe::egui::Context, message: String) -> Self {
+    pub fn new(ctx: &eframe::egui::Context, report: Bilingual) -> Self {
         crate::i18n::install_cjk(ctx);
-        Self { message }
+        Self {
+            copied: report.copy_text(),
+            shown: report.localised,
+        }
     }
 }
 
@@ -2585,7 +2597,7 @@ impl eframe::App for ErrorApp {
             ui.label(egui::RichText::new(tr!(ErrorDetails)).strong());
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.label(
-                    egui::RichText::new(&self.message)
+                    egui::RichText::new(&self.shown)
                         .monospace()
                         .color(theme::Accents::DEFAULT.block),
                 );
@@ -2594,7 +2606,7 @@ impl eframe::App for ErrorApp {
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button(tr!(ErrorCopy)).clicked() {
-                    ui.ctx().copy_text(self.message.clone());
+                    ui.ctx().copy_text(self.copied.clone());
                 }
                 if ui.button(tr!(CommonClose)).clicked() {
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -2618,7 +2630,7 @@ mod tests {
         let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
         output.textures_delta.clear();
 
-        let _app = ErrorApp::new(&ctx, "test".to_string());
+        let _app = ErrorApp::new(&ctx, Bilingual::untranslated("test".to_string()));
 
         // `set_fonts` is queued, so one pass applies it.
         let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
@@ -2635,6 +2647,32 @@ mod tests {
             (measured - 80.0).abs() < 0.5,
             "the error window would show tofu boxes: {measured} points"
         );
+    }
+
+    /// A translated report is shown alone, and copied with the English one
+    /// below it; an English report is shown and copied once.
+    #[test]
+    fn the_error_window_shows_one_report_and_copies_both() {
+        let ctx = egui::Context::default();
+        let app = ErrorApp::new(
+            &ctx,
+            Bilingual {
+                localised: "无法打开 WinDivert 驱动".to_string(),
+                english: "Could not open the WinDivert driver".to_string(),
+            },
+        );
+        assert_eq!(app.shown, "无法打开 WinDivert 驱动");
+        assert_eq!(
+            app.copied,
+            "无法打开 WinDivert 驱动\n\n---\n\nCould not open the WinDivert driver"
+        );
+
+        let app = ErrorApp::new(
+            &ctx,
+            Bilingual::untranslated("Could not open the WinDivert driver".to_string()),
+        );
+        assert_eq!(app.shown, "Could not open the WinDivert driver");
+        assert_eq!(app.copied, app.shown);
     }
 
     #[test]
