@@ -33,6 +33,9 @@ crate::i18n::translations! {
     SetAutostart => "开机自动启动";
     SetAutostartHint => "登录 Windows 时在托盘中启动 Throttle。";
     SetTrayUnavailable => "系统托盘不可用。";
+    SetLanguage => "语言";
+    SetLanguageSystem => "跟随系统";
+    SetLanguageHelp => "帮助翻译 Throttle\u{2026}";
 
     // Menu bar: Themes
     MenuThemes => "主题";
@@ -187,9 +190,6 @@ crate::i18n::translations! {
     CsFontHint => "整个窗口使用的字体。";
     CsFontDefault => "默认";
     CsFontMonospace => "等宽";
-    CsLanguage => "语言";
-    CsLanguageHint => "界面语言，选择后立即生效。";
-    CsLanguageSystem => "跟随系统";
     CsDetails => "细节";
     CsShadows => "阴影";
     CsShadowsHint => "菜单、弹出层和窗口的投影。";

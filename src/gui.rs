@@ -477,9 +477,9 @@ impl ThrottleApp {
     /// after every change from the Themes menu, the Customise window or an
     /// import.
     fn restyle(&mut self, ctx: &egui::Context) {
-        // The appearance carries the language, so a change from the Customise
-        // window arrives here. The tray menu caches its rendered labels and
-        // would otherwise keep showing the old language until a rule changed.
+        // A language picked in the Settings menu arrives here. The tray menu
+        // caches its rendered labels and would otherwise keep showing the old
+        // language until a rule changed.
         let before = crate::i18n::Lang::current();
         // The language lives in `Settings`, not in the appearance, so it is
         // applied here for every restyle rather than inside `appearance::apply`.
@@ -856,6 +856,45 @@ impl ThrottleApp {
         if let Some(e) = &self.autostart_error {
             ui.label(egui::RichText::new(e).small().color(self.accents.block));
         }
+
+        ui.separator();
+        self.draw_language_menu(ui);
+    }
+
+    /// The language picker. Outside English its title carries the English
+    /// word as well, so someone who cannot read the current language can
+    /// still find it.
+    fn draw_language_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::i18n::Lang;
+        let title = match Lang::current() {
+            Lang::En => tr!(SetLanguage).to_string(),
+            _ => format!("{} / Language", tr!(SetLanguage)),
+        };
+        let mut picked = None;
+        ui.menu_button(title, |ui| {
+            let follows_system = Lang::from_id(&self.settings.language).is_none();
+            if ui.radio(follows_system, tr!(SetLanguageSystem)).clicked() && !follows_system {
+                picked = Some("system");
+            }
+            // Each language is offered in its own script, for the same reason.
+            for &lang in Lang::ALL {
+                let selected =
+                    !follows_system && Lang::from_id(&self.settings.language) == Some(lang);
+                if ui.radio(selected, lang.label()).clicked() && !selected {
+                    picked = Some(lang.id());
+                }
+            }
+            ui.separator();
+            if ui.button(tr!(SetLanguageHelp)).clicked() {
+                open_url(ui.ctx(), &format!("{REPO_URL}#adding-a-language"));
+                ui.close();
+            }
+        });
+        if let Some(id) = picked {
+            self.settings.language = id.to_string();
+            self.restyle(ui.ctx());
+            self.save_settings();
+        }
     }
 
     fn draw_themes_menu(&mut self, ui: &mut egui::Ui) {
@@ -1073,11 +1112,7 @@ impl ThrottleApp {
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
-                appearance::customise_ui(
-                    ui,
-                    &mut self.settings.appearance,
-                    &mut self.settings.language,
-                )
+                appearance::customise_ui(ui, &mut self.settings.appearance)
             })
             .and_then(|r| r.inner)
             .unwrap_or(false);

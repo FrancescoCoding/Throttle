@@ -52,6 +52,9 @@ crate::i18n::strings! {
     SetAutostart => "Launch at startup";
     SetAutostartHint => "Start Throttle in the tray when you sign in to Windows.";
     SetTrayUnavailable => "The system tray is unavailable.";
+    SetLanguage => "Language";
+    SetLanguageSystem => "Follow Windows";
+    SetLanguageHelp => "Help translate Throttle\u{2026}";
 
     // Menu bar: Themes
     MenuThemes => "Themes";
@@ -208,9 +211,6 @@ crate::i18n::strings! {
     CsFontHint => "The typeface used for the whole window.";
     CsFontDefault => "Default";
     CsFontMonospace => "Monospace";
-    CsLanguage => "Language";
-    CsLanguageHint => "The language of the interface. Takes effect at once.";
-    CsLanguageSystem => "Follow Windows";
     CsDetails => "Details";
     CsShadows => "Shadows";
     CsShadowsHint => "Drop shadows under menus, popups and windows.";

@@ -35,6 +35,9 @@ crate::i18n::translations! {
     SetAutostart => "Avvia con Windows";
     SetAutostartHint => "Avvia Throttle nell'area di notifica all'accesso a Windows.";
     SetTrayUnavailable => "L'area di notifica non è disponibile.";
+    SetLanguage => "Lingua";
+    SetLanguageSystem => "Segui Windows";
+    SetLanguageHelp => "Aiuta a tradurre Throttle\u{2026}";
 
     // Menu bar: Themes
     MenuThemes => "Temi";
@@ -189,9 +192,6 @@ crate::i18n::translations! {
     CsFontHint => "Il tipo di carattere usato in tutta la finestra.";
     CsFontDefault => "Predefinito";
     CsFontMonospace => "Monospaziato";
-    CsLanguage => "Lingua";
-    CsLanguageHint => "La lingua dell'interfaccia. Ha effetto subito.";
-    CsLanguageSystem => "Segui Windows";
     CsDetails => "Dettagli";
     CsShadows => "Ombre";
     CsShadowsHint => "Ombre sotto menu, popup e finestre.";
