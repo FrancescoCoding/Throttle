@@ -47,9 +47,10 @@ https://github.com/user-attachments/assets/9413bec4-a48a-41c2-9e75-7e6207d80d4f
 - Optional colour themes (Themes menu): editor and community palettes, import
   of any editor colour theme JSON, Customise (corners, density, scale, fonts,
   accents) and View (columns, plot, always on top, compact). Stock by default.
-- Interface language (Customise): English and Simplified Chinese, following
-  Windows by default. The strings live in one table, so adding a language is
-  a row and a column rather than a code change.
+- Interface language (Settings, Language): English, Simplified Chinese and Italian,
+  following Windows by default. Each language is one file of strings, so
+  adding one is a translation rather than a code change (see
+  [Adding a language](#adding-a-language)).
 - Filter box above the table (Ctrl+F) and an Active chip that hides idle
   processes. The window size and position, panel
   sizes, column widths and sort order are remembered across restarts.
@@ -118,6 +119,22 @@ Then launch it:
 ```powershell
 target\release\throttle.exe
 ```
+
+### Adding a language
+
+1. Add one entry to the `languages!` declaration in `src/i18n/mod.rs`: the
+   variant, module name, id, label, aliases, the Windows language ids it
+   covers, and `complete`.
+2. Add one file named after the module, such as `src/i18n/lang/it.rs`, listing
+   `Key => "text";` lines inside `translations!`. To start from a filled in
+   skeleton, run `cargo test write_translation_template -- --ignored` and copy
+   `target/new_language.rs`: it has every key in order with the English text
+   as a comment above an empty string. A line left empty or left out falls
+   back to English, and setting `complete` to `false` lets a partial
+   translation ship. A key that `src/i18n/lang/en.rs` does not have does not
+   compile.
+3. Run `cargo test`, which reports missing keys and checks that every
+   placeholder such as `{count}` survives the translation.
 
 ## Administrator requirement
 

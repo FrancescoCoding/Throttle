@@ -31,7 +31,8 @@
 //!    module, the id, the label, the aliases, the Windows language ids it
 //!    covers and whether it is complete.
 //! 2. Add `lang/<module>.rs`: a `translations!` block with one line per key,
-//!    in the order of `lang/en.rs`.
+//!    in the order of `lang/en.rs`. `cargo test write_translation_template --
+//!    --ignored` writes a starter file with every key and its English wording.
 //!
 //! The declaration generates [`Lang`], [`LANGS`], [`Lang::ALL`] and the
 //! dispatch to the file, so there is no second list to keep in step: an entry
@@ -116,17 +117,22 @@ pub(crate) use strings;
 /// Expands to a table indexed by key, built at compile time, and the `text`
 /// function the language dispatch calls. A key `lang/en.rs` does not declare
 /// does not compile, and neither does a key written twice: building the table
-/// stops with "translated twice". A key left out stays `None`, which
-/// [`Tr::text_in`] turns into the English wording.
+/// stops with "translated twice". A key left out, or left as `""` the way the
+/// generated starter file has it, stays `None`, which [`Tr::text_in`] turns
+/// into the English wording.
 macro_rules! translations {
     ($($key:ident => $text:literal;)*) => {
         static TEXT: [Option<&'static str>; $crate::i18n::Tr::COUNT] = {
             let mut text = [None; $crate::i18n::Tr::COUNT];
+            let mut seen = [false; $crate::i18n::Tr::COUNT];
             $(
-                if text[$crate::i18n::Tr::$key as usize].is_some() {
+                if seen[$crate::i18n::Tr::$key as usize] {
                     panic!(concat!("`", stringify!($key), "` is translated twice"));
                 }
-                text[$crate::i18n::Tr::$key as usize] = Some($text);
+                seen[$crate::i18n::Tr::$key as usize] = true;
+                if !$text.is_empty() {
+                    text[$crate::i18n::Tr::$key as usize] = Some($text);
+                }
             )*
             text
         };

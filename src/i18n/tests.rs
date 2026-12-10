@@ -384,6 +384,7 @@ fn every_count_form_shows_the_count() {
 mod partial {
     crate::i18n::translations! {
         CommonClose => "Chiudi";
+        CommonCancel => "";
     }
 }
 
@@ -393,7 +394,10 @@ mod partial {
 fn a_key_a_file_leaves_out_falls_back_to_english() {
     assert_eq!(partial::text(Tr::CommonClose), Some("Chiudi"));
     assert_eq!(partial::text(Tr::MenuFile), None);
-    assert_eq!(partial::KEYS, &[Tr::CommonClose]);
+    // An empty string is how the starter file marks a line nobody has
+    // filled in yet, so it counts as left out.
+    assert_eq!(partial::text(Tr::CommonCancel), None);
+    assert_eq!(partial::KEYS, &[Tr::CommonClose, Tr::CommonCancel]);
     // `None` is what `text_in` turns into the English wording.
     assert_eq!(
         partial::text(Tr::MenuFile).unwrap_or_else(|| Tr::MenuFile.en()),
@@ -634,4 +638,28 @@ fn a_bilingual_report_copies_both_and_displays_english() {
     let english = Bilingual::untranslated("could not start".to_string());
     assert_eq!(english.copy_text(), "could not start");
     assert_eq!(english.to_string(), "could not start");
+}
+
+/// Writes a starter file for a new language to `target/new_language.rs`: every
+/// key in order, its English wording as a comment, and an empty string to fill
+/// in. It checks nothing, so it only runs when asked for:
+///
+///     cargo test write_translation_template -- --ignored
+#[test]
+#[ignore = "writes a starter file for a new translation"]
+fn write_translation_template() {
+    let mut out = String::from("//! <Language name>.\n\ncrate::i18n::translations! {\n");
+    for &key in Tr::ALL {
+        out.push_str(&format!(
+            "    // {:?}\n    {} => \"\";\n",
+            key.en(),
+            key.key()
+        ));
+    }
+    out.push_str("}\n");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("new_language.rs");
+    std::fs::write(&path, out).expect("the target folder is writable");
+    println!("wrote {}", path.display());
 }
